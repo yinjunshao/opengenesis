@@ -1,0 +1,5828 @@
+{
+  "schema_version": "1.1",
+  "generated_by": "hermes-ecosystem-agent",
+  "tier": 0,
+  "tick_unit": "1 tick = 1 sim-minute (1 day = 1440 ticks)",
+  "brief": "OpenGenesis 11 Ecosystem Factor System Tier 0 - 54 core base factors, 9 domains",
+  "stdlib": [
+    "Q10",
+    "abs",
+    "and",
+    "clamp",
+    "day",
+    "decay",
+    "else",
+    "eps",
+    "f",
+    "for",
+    "hour",
+    "if",
+    "in",
+    "lerp",
+    "max",
+    "mean",
+    "min",
+    "not",
+    "or",
+    "ou",
+    "raise",
+    "sig",
+    "sum",
+    "then"
+  ],
+  "factors": [
+    {
+      "id": "climate.temperature",
+      "name": "Ambient Temperature Cycle",
+      "domain": "climate",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "T",
+          "init": 15.0,
+          "range": [
+            -40,
+            55
+          ],
+          "unit": "C"
+        }
+      ],
+      "tick_formula": "T_seasonal = T_mean + T_amp*sin(2*pi*day/365 + phi_season); T_diurnal = A_d*sin(2*pi*hour/24 - pi/2); T_target = T_seasonal + T_diurnal + 0.3*cloud_cover; T += 0.08*(T_target - T) + eps(0.5)",
+      "restore": "exponential approach to T_target (thermal inertia, alpha=0.08/tick); T_target itself is bounded by latitude/season",
+      "science": "Diurnal insolation + thermal inertia of soil/water (heat capacity); seasonal solar declination; cloud albedo damping",
+      "inputs": [
+        "climate.lux",
+        "climate.precipitation"
+      ],
+      "hooks": {
+        "difficulty": {
+          "bitter_cold": "T<-5 => +0.5",
+          "scorching": "T>34 => +0.3"
+        },
+        "modifiers": {
+          "cold_hands": "T<0 => 0.90",
+          "heat_lag": "T>30 => 0.95"
+        },
+        "drives": {
+          "survival": "T<-10 or T>38 => +0.2"
+        },
+        "perception": {
+          "frost_morning": "T crosses 0 downward"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "climate.temp.frost_cross",
+          "trigger": "T crosses 0C downward",
+          "cooldown": 1440,
+          "viewer": "A killing frost silvers the grass; every breath hangs in the dawn air."
+        },
+        {
+          "type": "climate.temp.heat_cross",
+          "trigger": "T crosses 35C upward",
+          "cooldown": 1440,
+          "viewer": "The heat shimmers off the plain until even the flies fall quiet."
+        },
+        {
+          "type": "climate.temp.deep_winter",
+          "trigger": "T < -15 for 3 days",
+          "cooldown": 4320,
+          "viewer": "The river groans and locks into ice. Smoke rises straight from every hearth."
+        }
+      ],
+      "links": [
+        "physio.thermoregulation",
+        "ecology.soil_moisture",
+        "disaster.fire_index",
+        "patho.airborne",
+        "resource.water_sources",
+        "micro.soil_decomp"
+      ],
+      "micro_subsystems": [
+        "climate.lapse_rate",
+        "climate.urban_heat_island",
+        "climate.microclimate_shade"
+      ],
+      "era_scaled_params": [
+        "T_amp"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.0
+        ],
+        "2": [
+          1.0
+        ],
+        "3": [
+          1.0
+        ],
+        "4": [
+          1.0
+        ]
+      },
+      "notes": "T_amp per-region; latitude is a world-generation parameter. Era-flat: climate is the substrate other factors evolve against.",
+      "params": {
+        "T_mean": 15.0,
+        "T_amp": 12.0,
+        "phi_season": 0.0,
+        "A_d": 6.0,
+        "cloud_cover": 0.4
+      },
+      "mutable": true,
+      "delta_decay": 0.0005,
+      "causal_agent_triggers": [
+        {
+          "action": "burn_fuel",
+          "var": "T",
+          "delta": 0.02
+        },
+        {
+          "action": "industrial_smoke",
+          "var": "T",
+          "delta": 0.035
+        }
+      ]
+    },
+    {
+      "id": "climate.precipitation",
+      "name": "Precipitation Regime",
+      "domain": "climate",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "P_state",
+          "init": 0,
+          "range": [
+            0,
+            3
+          ],
+          "unit": "0=none 1=drizzle 2=heavy 3=storm"
+        },
+        {
+          "name": "P_int",
+          "init": 0,
+          "range": [
+            0,
+            8
+          ],
+          "unit": "mm/tick"
+        }
+      ],
+      "tick_formula": "p_up = clamp(p_up_base + p_up_slope*H*max(0,T/25), 0, 0.35); p_dn = p_dn_base; P_state = markov(P_state, p_up, p_dn, seed); P_int = base[P_state] * (1 + 0.03*max(0,T-20)); snow_flag = T<0",
+      "restore": "Markov chain is recurrent to state 0 (rain depletes local moisture, humidity falls, chain returns to none)",
+      "science": "Clausius-Clapeyron: warmer air holds more moisture -> heavier rain at higher T; Markov weather persistence (Environment doc weather shifting)",
+      "inputs": [
+        "climate.humidity",
+        "climate.temperature"
+      ],
+      "hooks": {
+        "difficulty": {
+          "downpour": "P_state>=2 => +0.35",
+          "snow_deep": "snow_flag and P_state>=2 => +0.6"
+        },
+        "modifiers": {
+          "damp_string": "P_state>=1 => 0.95",
+          "slick_ground": "P_state>=1 => 0.95"
+        },
+        "drives": {
+          "shelter": "P_state>=2 => +0.15"
+        },
+        "perception": {
+          "first_drops": "P_state 0->1"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "climate.precip.rain_after_drought",
+          "trigger": "P_state 0->1 while soil S<0.2",
+          "cooldown": 1440,
+          "viewer": "The first fat drops strike the dust and everyone tilts their faces up."
+        },
+        {
+          "type": "climate.precip.storm_warning",
+          "trigger": "P_state ->3",
+          "cooldown": 1440,
+          "viewer": "The sky bruises to green-black. Doors are barred, livestock tethered."
+        },
+        {
+          "type": "climate.precip.first_snow",
+          "trigger": "snow_flag and P_state>=1, first of season",
+          "cooldown": 1440,
+          "viewer": "The first snow of the season settles silently; children catch flakes on their tongues."
+        }
+      ],
+      "links": [
+        "ecology.soil_moisture",
+        "resource.water_sources",
+        "disaster.flood_index",
+        "ecology.pollinators",
+        "micro.soil_decomp"
+      ],
+      "micro_subsystems": [
+        "climate.rain_shadow",
+        "climate.monsoon_cycle",
+        "climate.aeolian_dust"
+      ],
+      "era_scaled_params": [
+        "p_up_base"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.0
+        ],
+        "2": [
+          1.0
+        ],
+        "3": [
+          1.0
+        ],
+        "4": [
+          1.0
+        ]
+      },
+      "notes": "snow_flag derived, not stored. base[0..3] = [0, 0.2, 1.2, 3.5].",
+      "params": {
+        "p_dn": 0.1,
+        "p_up": 0.03,
+        "base": [
+          0,
+          0.2,
+          1.2,
+          3.5
+        ],
+        "p_up_base": 0.02,
+        "p_up_slope": 0.04,
+        "p_dn_base": 0.1
+      },
+      "mutable": false
+    },
+    {
+      "id": "climate.wind",
+      "name": "Wind Field",
+      "domain": "climate",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "W",
+          "init": 3.0,
+          "range": [
+            0,
+            40
+          ],
+          "unit": "m/s"
+        },
+        {
+          "name": "W_dir",
+          "init": 0,
+          "range": [
+            0,
+            360
+          ],
+          "unit": "deg"
+        }
+      ],
+      "tick_formula": "W_base = 3 + 2*seasonal_wind*sin(2*pi*day/365) + 0.02*max(0, T_landsea); W = ou(W, W_base, 0.05, 0.8); gust = eps(1.0); if gust > 1.6: W += 3*eps(1.0); W_dir = ou(W_dir, W_base_dir, 0.02, 20)",
+      "restore": "OU mean reversion to W_base (pressure-gradient climatology)",
+      "science": "Synoptic pressure-gradient winds with gustiness; orographic and land-sea thermal gradient drivers",
+      "inputs": [
+        "climate.temperature"
+      ],
+      "hooks": {
+        "difficulty": {
+          "gale_throw": "W>12 => +0.4"
+        },
+        "modifiers": {
+          "wind_shear": "W>8 => 0.92 (projectiles)",
+          "still_air": "W<1 => 1.10 (sound carries)"
+        },
+        "drives": {},
+        "perception": {
+          "gale_signal": "W>12"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "climate.wind.gale",
+          "trigger": "W>12",
+          "cooldown": 1440,
+          "viewer": "The gale tears at roofs and flings loose bark like darts."
+        },
+        {
+          "type": "climate.wind.still_week",
+          "trigger": "W<0.8 for 10080 ticks",
+          "cooldown": 10080,
+          "viewer": "An uncanny stillness settles; smoke climbs straight as a spear and nothing stirs."
+        }
+      ],
+      "links": [
+        "disaster.fire_index",
+        "micro.soil_decomp",
+        "patho.airborne",
+        "02-stage3",
+        "disaster.stormgen"
+      ],
+      "micro_subsystems": [
+        "climate.katabatic_drainage",
+        "climate.channeling",
+        "climate.salt_spray"
+      ],
+      "era_scaled_params": [
+        "W_base"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.0
+        ],
+        "2": [
+          1.0
+        ],
+        "3": [
+          1.0
+        ],
+        "4": [
+          1.0
+        ]
+      },
+      "notes": "Gust spike ~5% of ticks when eps(1.0)>1.6 (P~5%).",
+      "params": {
+        "seasonal_wind": 2.0,
+        "T_landsea": 5.0,
+        "W_base_dir": 90.0,
+        "W_base": 3.0
+      },
+      "mutable": false
+    },
+    {
+      "id": "climate.humidity",
+      "name": "Ambient Humidity",
+      "domain": "climate",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "H",
+          "init": 0.6,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1"
+        }
+      ],
+      "tick_formula": "H_target = clamp(0.9 - 0.02*max(0,T-15)**1.5, 0.12, 1.0); H += 0.03*(H_target - H) + 0.2*P_int*(1-H) - 0.01*L*(1-H)*(1 - 0.5*S); H = clamp(H, 0.02, 1.0)",
+      "restore": "approach to H_target (temperature-saturation physics); rain injects, sun+evap removes",
+      "science": "Relative humidity from saturation vapor pressure (Magnus-type); evaporation lowers near-surface RH on dry days",
+      "inputs": [
+        "climate.temperature",
+        "climate.precipitation",
+        "climate.lux",
+        "ecology.soil_moisture"
+      ],
+      "hooks": {
+        "difficulty": {
+          "fog_bank": "H>0.97 and W<2 => +0.3 (visibility)",
+          "muggy": "H>0.85 and T>24 => +0.1"
+        },
+        "modifiers": {
+          "damp_gear": "H>0.85 => 0.95",
+          "dry_air": "H<0.25 => 1.05 (firemaking)"
+        },
+        "drives": {},
+        "perception": {
+          "fog_rolls": "H crosses 0.9 with W<2"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "climate.humidity.fog_bank",
+          "trigger": "H>0.97 and W<2 for 60 ticks",
+          "cooldown": 1440,
+          "viewer": "Fog rolls in thick as wool; voices carry strangely and shapes loom and vanish."
+        },
+        {
+          "type": "climate.humidity.muggy_spell",
+          "trigger": "H>0.85 and T>24 for 480 ticks",
+          "cooldown": 1440,
+          "viewer": "The air clings like wet cloth; even sleep brings no coolness."
+        }
+      ],
+      "links": [
+        "patho.airborne",
+        "micro.soil_decomp",
+        "micro.fermentation",
+        "physio.hydration",
+        "02-stage2"
+      ],
+      "micro_subsystems": [
+        "climate.dew_point",
+        "climate.inversion_layer",
+        "climate.condensation_nuclei"
+      ],
+      "era_scaled_params": [
+        "H_target"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.0
+        ],
+        "2": [
+          1.0
+        ],
+        "3": [
+          1.0
+        ],
+        "4": [
+          1.0
+        ]
+      },
+      "notes": "Feeds fog visibility modifiers for 02 Stage 2 and 06 hearsay perception.",
+      "params": {
+        "H_target": 0.6
+      },
+      "mutable": true,
+      "delta_decay": 0.0008,
+      "causal_agent_triggers": [
+        {
+          "action": "deforest",
+          "var": "H",
+          "delta": -0.012
+        },
+        {
+          "action": "irrigate",
+          "var": "H",
+          "delta": 0.006
+        }
+      ]
+    },
+    {
+      "id": "climate.lux",
+      "name": "Daylight / Solar Lux",
+      "domain": "climate",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "L",
+          "init": 0.5,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1"
+        }
+      ],
+      "tick_formula": "elev = sun_elevation(lat, day, hour); L_raw = clamp(sin(elev)*1.2, 0, 1); L = L_raw * (1 - 0.7*cloud_cover); night_boost = 0.02*phase_moon(day)",
+      "restore": "deterministic solar cycle; L returns to 0 each night (no drift)",
+      "science": "Solar geometry (declination, hour angle); cloud albedo; lunar illumination floor",
+      "inputs": [
+        "climate.precipitation"
+      ],
+      "hooks": {
+        "difficulty": {
+          "darkness": "L<0.05 => +0.4 (perception)",
+          "gloom": "L<0.2 => +0.2"
+        },
+        "modifiers": {
+          "night_hunt": "L<0.05 => 0.90",
+          "bright_day": "L>0.8 => 1.05 (perception)"
+        },
+        "drives": {
+          "rest": "L<0.05 => +0.1 sleep drive"
+        },
+        "perception": {
+          "dawn": "L crosses 0.05 upward"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "climate.lux.dawn_break",
+          "trigger": "L crosses 0.05 upward",
+          "cooldown": 720,
+          "viewer": "Grey light bleeds over the ridge; the night's fears thin with the dark."
+        },
+        {
+          "type": "climate.lux.long_night",
+          "trigger": "L<0.05 for 16+ hours, high latitude",
+          "cooldown": 14400,
+          "viewer": "The sun barely rises anymore; the village keeps fires burning around the clock."
+        }
+      ],
+      "links": [
+        "02-stage2",
+        "ecology.pollinators",
+        "physio.sleep_quality",
+        "psych.morale",
+        "03-actions"
+      ],
+      "micro_subsystems": [
+        "climate.photon_angle",
+        "climate.canopy_shade",
+        "climate.albedo_feedback"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "lat from world generation; cloud_cover shared with temperature.",
+      "params": {
+        "lat": 45.0,
+        "cloud_cover": 0.4,
+        "sun_elevation": "solar geometry",
+        "phase_moon": "lunar phase"
+      },
+      "mutable": false
+    },
+    {
+      "id": "ecology.soil_moisture",
+      "name": "Soil Moisture Cycle",
+      "domain": "ecology",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "S",
+          "init": 0.5,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1"
+        }
+      ],
+      "tick_formula": "evap = 0.004*evap_k*f(T,10,35)*L*(1-canopy)*S; drain = 0.02*max(0, S-0.75); S += P_int*0.005 + irrig_in*irrig_eff - evap - drain - uptake; S = clamp(S, 0, 1)",
+      "restore": "evap + drain are unconditional outflows; S bounded by runoff at 1 and drought floor at 0",
+      "science": "FAO-56 soil water balance dS = P - ET - R +/- dS; ET driven by temperature, radiation, canopy; field capacity concept",
+      "inputs": [
+        "climate.precipitation",
+        "climate.temperature",
+        "climate.lux"
+      ],
+      "hooks": {
+        "difficulty": {
+          "mud": "S>0.7 => +0.4",
+          "cracked_ground": "S<0.15 => +0.2"
+        },
+        "modifiers": {
+          "slippery_bank": "S in [0.75,0.95] => 0.95"
+        },
+        "drives": {},
+        "perception": {
+          "dry_smell": "S<0.15"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "ecology.soil.drought_crack",
+          "trigger": "S<0.15 for 720 ticks",
+          "cooldown": 1440,
+          "viewer": "The earth cracks and dust devils skip across the plain."
+        },
+        {
+          "type": "ecology.soil.saturation",
+          "trigger": "S>0.9",
+          "cooldown": 1440,
+          "viewer": "Every step squelches; the fields are soup and the paths are gone."
+        }
+      ],
+      "links": [
+        "resource.water_sources",
+        "disaster.fire_index",
+        "ecology.grass_biomass",
+        "micro.soil_decomp",
+        "02-stage2",
+        "micro.weed_competition"
+      ],
+      "micro_subsystems": [
+        "ecology.percolation",
+        "ecology.capillary_rise",
+        "ecology.salt_accumulation"
+      ],
+      "era_scaled_params": [
+        "evap_k",
+        "irrig_eff"
+      ],
+      "era_profile": {
+        "0": [
+          1.0,
+          0.0
+        ],
+        "1": [
+          1.0,
+          0.2
+        ],
+        "2": [
+          1.1,
+          0.4
+        ],
+        "3": [
+          1.2,
+          0.6
+        ],
+        "4": [
+          1.3,
+          0.8
+        ]
+      },
+      "notes": "irrig_eff: irrigation unlocks era 2+ (03). canopy from forest/grass biomass.",
+      "params": {
+        "evap_k": 1.0,
+        "irrig_eff": 1.0,
+        "canopy": 0.3,
+        "irrig_in": 0.0,
+        "uptake": 0.002
+      },
+      "mutable": true,
+      "delta_decay": 0.001,
+      "causal_agent_triggers": [
+        {
+          "action": "irrigate",
+          "var": "S",
+          "delta": 0.012
+        },
+        {
+          "action": "drain_field",
+          "var": "S",
+          "delta": -0.01
+        }
+      ]
+    },
+    {
+      "id": "ecology.grass_biomass",
+      "name": "Grassland Biomass",
+      "domain": "ecology",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "B",
+          "init": 0.6,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 rel K"
+        }
+      ],
+      "tick_formula": "growth = r*B*(1-B/K)*f(T,8,32)*f(S,0.15,0.95); B += growth - graze - fire_loss - harvest; B = clamp(B, 0.01, 1)",
+      "restore": "logistic saturation term (1-B/K); graze/fire/harvest outflows",
+      "science": "Logistic growth with Liebig-style limiting factors (T, moisture); grazing pressure and disturbance mortality",
+      "inputs": [
+        "climate.temperature",
+        "ecology.soil_moisture"
+      ],
+      "hooks": {
+        "difficulty": {
+          "tall_grass": "B>0.8 => +0.2 (movement)",
+          "overgrown": "B>0.9 => +0.3"
+        },
+        "modifiers": {},
+        "drives": {},
+        "perception": {
+          "grass_bloom": "B crosses 0.8 in spring"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "ecology.grass.bloom",
+          "trigger": "B crosses 0.8 during spring",
+          "cooldown": 1440,
+          "viewer": "The plain surges green overnight, waist-high and humming with life."
+        },
+        {
+          "type": "ecology.grass.dieback",
+          "trigger": "B<0.2 for 5 days",
+          "cooldown": 7200,
+          "viewer": "The grass stands brittle and yellow; the herds drift toward the river."
+        },
+        {
+          "type": "ecology.grass.overgrazed",
+          "trigger": "B<0.1 with herds present",
+          "cooldown": 7200,
+          "viewer": "Bare earth shows through in raw patches; the herds are eating the land itself."
+        }
+      ],
+      "links": [
+        "resource.game_stock",
+        "ecology.soil_fertility",
+        "disaster.fire_index",
+        "resource.forage_stock",
+        "micro.soil_decomp"
+      ],
+      "micro_subsystems": [
+        "ecology.root_systems",
+        "ecology.patch_dynamics",
+        "ecology.fire_adapted_seed"
+      ],
+      "era_scaled_params": [
+        "r",
+        "K"
+      ],
+      "era_profile": {
+        "0": [
+          1.0,
+          1.0
+        ],
+        "1": [
+          1.0,
+          0.9
+        ],
+        "2": [
+          1.1,
+          0.8
+        ],
+        "3": [
+          1.2,
+          0.7
+        ],
+        "4": [
+          1.3,
+          0.6
+        ]
+      },
+      "notes": "K shrinks with era as agriculture converts grassland - the substrate of pastoralism.",
+      "params": {
+        "r": 0.04,
+        "K": 1.0,
+        "graze": 0.0001,
+        "fire_loss": 0.0,
+        "harvest": 0.0
+      },
+      "mutable": true,
+      "delta_decay": 0.0005,
+      "causal_agent_triggers": [
+        {
+          "action": "overgraze",
+          "var": "B",
+          "delta": -0.012
+        }
+      ]
+    },
+    {
+      "id": "ecology.predator_prey",
+      "name": "Predator-Prey Dynamics",
+      "domain": "ecology",
+      "tier": 0,
+      "scope": "population",
+      "state": [
+        {
+          "name": "Pp",
+          "init": 0.3,
+          "range": [
+            0.01,
+            2
+          ],
+          "unit": "rel K"
+        },
+        {
+          "name": "Qp",
+          "init": 0.8,
+          "range": [
+            0.01,
+            2
+          ],
+          "unit": "rel K"
+        }
+      ],
+      "tick_formula": "dt = 0.1; Qp += (r_q*Qp*(1-Qp/K_q) - a*Pp*Qp)*dt; Pp += (e*a*Pp*Qp - m*Pp)*dt; Qp = max(0.01, Qp); Pp = max(0.01, Pp)",
+      "restore": "classic Lotka-Volterra negative feedback loop; prey logistic term damps oscillation; no hard extinction at Tier 0 (floor 0.01)",
+      "science": "Lotka-Volterra / Rosenzweig-MacArthur predation with logistic prey; functional response a*P*Q",
+      "inputs": [
+        "ecology.grass_biomass"
+      ],
+      "hooks": {
+        "difficulty": {
+          "predator_pressure": "Pp>1.2 => +0.3 (outdoor actions)"
+        },
+        "modifiers": {
+          "pack_nearby": "Pp>1.5 => 0.90 (night actions)"
+        },
+        "drives": {
+          "fear": "Pp/Qp > 1.5 => +0.15"
+        },
+        "perception": {
+          "howls": "Pp>1.2"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "ecology.predator.incursion",
+          "trigger": "Pp>1.3",
+          "cooldown": 2880,
+          "viewer": "Howls circle the camp all night - the herds have thinned and hunger has made them bold."
+        },
+        {
+          "type": "ecology.predator.prey_collapse",
+          "trigger": "Qp<0.15*K_q",
+          "cooldown": 10080,
+          "viewer": "The forest falls silent; no tracks, no birds, no game. Something has eaten the woods hollow."
+        }
+      ],
+      "links": [
+        "resource.game_stock",
+        "psych.fear_state",
+        "06-conflict",
+        "micro.wildlife_habituation",
+        "patho.zoonosis"
+      ],
+      "micro_subsystems": [
+        "ecology.functional_response",
+        "ecology.pack_territory",
+        "ecology.carrion_chain"
+      ],
+      "era_scaled_params": [
+        "r_q",
+        "a"
+      ],
+      "era_profile": {
+        "0": [
+          1.0,
+          1.0
+        ],
+        "1": [
+          1.0,
+          1.1
+        ],
+        "2": [
+          1.1,
+          1.2
+        ],
+        "3": [
+          1.2,
+          1.3
+        ],
+        "4": [
+          1.3,
+          1.4
+        ]
+      },
+      "notes": "Hunting (03) acts as extra mortality on Qp via res.game_stock hook; a rises with era (habitat fragmentation).",
+      "params": {
+        "r_q": 0.05,
+        "K_q": 1.0,
+        "a": 0.3,
+        "e": 0.3,
+        "m": 0.05
+      },
+      "mutable": true,
+      "delta_decay": 0.0005
+    },
+    {
+      "id": "ecology.water_body",
+      "name": "Water Body Health",
+      "domain": "ecology",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "Wlv",
+          "init": 0.7,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1"
+        },
+        {
+          "name": "Alg",
+          "init": 0.1,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1"
+        },
+        {
+          "name": "O2",
+          "init": 0.8,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1"
+        }
+      ],
+      "tick_formula": "Wlv += (P_int*0.03 + inflow - 0.004*f(T,15,35)*Wlv - outflow)/cap; stagnation = 1 - inflow_rate; Alg += (0.002*N_nutr*f(T,18,30)*Wlv - 0.005*graze)*dt; O2 += 0.005*(0.8 - O2) - 0.01*Alg*(1 - mixing)",
+      "restore": "outflow/inflow balance on level; oxygen re-aeration term; algal bloom self-limiting on nutrient drawdown",
+      "science": "Lake trophic dynamics: eutrophication (nutrient + warmth -> algae -> oxygen crash -> fish kill); re-aeration by mixing",
+      "inputs": [
+        "climate.precipitation",
+        "climate.temperature",
+        "ecology.soil_fertility"
+      ],
+      "hooks": {
+        "difficulty": {
+          "slimy_banks": "Alg>0.5 => +0.2 (water access)"
+        },
+        "modifiers": {},
+        "drives": {},
+        "perception": {
+          "green_scum": "Alg>0.6"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "ecology.water.algae_bloom",
+          "trigger": "Alg>0.7",
+          "cooldown": 2880,
+          "viewer": "The water turns a poisonous green, scummed at the edges and stinking of rot."
+        },
+        {
+          "type": "ecology.water.dry_bed",
+          "trigger": "Wlv<0.1",
+          "cooldown": 7200,
+          "viewer": "The lake bed cracks in the sun, littered with dead fish and bleached reeds."
+        },
+        {
+          "type": "ecology.water.fish_kill",
+          "trigger": "O2<0.2",
+          "cooldown": 4320,
+          "viewer": "Silvery bellies line the shore, thousands of them, gone in a single night."
+        }
+      ],
+      "links": [
+        "resource.water_sources",
+        "patho.waterborne",
+        "resource.forage_stock",
+        "micro.insect_vectors",
+        "ecology.pollinators"
+      ],
+      "micro_subsystems": [
+        "ecology.thermal_stratification",
+        "ecology.reed_bed_filter",
+        "ecology.sediment_load"
+      ],
+      "era_scaled_params": [
+        "N_nutr"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.1
+        ],
+        "2": [
+          1.3
+        ],
+        "3": [
+          1.5
+        ],
+        "4": [
+          1.7
+        ]
+      },
+      "notes": "N_nutr rises with agriculture runoff (era) - civilization pollutes its own water. Bloom-fever source.",
+      "params": {
+        "inflow": 0.005,
+        "inflow_rate": 0.5,
+        "cap": 1.0,
+        "N_nutr": 1.0,
+        "graze": 0.005,
+        "mixing": 0.5
+      },
+      "mutable": true,
+      "delta_decay": 0.001,
+      "causal_agent_triggers": [
+        {
+          "action": "dump_sewage",
+          "var": "Alg",
+          "delta": 0.02
+        },
+        {
+          "action": "dump_sewage",
+          "var": "Wlv",
+          "delta": -0.005
+        }
+      ]
+    },
+    {
+      "id": "ecology.pollinators",
+      "name": "Pollinator Activity",
+      "domain": "ecology",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "A",
+          "init": 0.5,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1"
+        }
+      ],
+      "tick_formula": "A = f(T,15,32)*L*(1 - P_int*0.4)*season_mult(day)*(1 - colony_stress); colony_stress += 0.001*era_intensity - 0.002*refuge; A = clamp(A, 0, 1)",
+      "restore": "seasonal reset; colony_stress mean-reverts toward habitat quality",
+      "science": "Insect thermal performance curves (activity within temperature window); photoperiod; colony collapse stressors (habitat loss, era intensity)",
+      "inputs": [
+        "climate.temperature",
+        "climate.lux",
+        "climate.precipitation"
+      ],
+      "hooks": {
+        "difficulty": {},
+        "modifiers": {
+          "yield_bonus": "A>0.7 => 1.10 (farming)",
+          "yield_penalty": "A<0.2 => 0.85 (farming)"
+        },
+        "drives": {},
+        "perception": {
+          "buzz": "A>0.7"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "ecology.pollinators.silent_spring",
+          "trigger": "A<0.1 during bloom season",
+          "cooldown": 14400,
+          "viewer": "The orchards flower, but the air is silent. The bees have vanished."
+        },
+        {
+          "type": "ecology.pollinators.hum_of_summer",
+          "trigger": "A>0.7",
+          "cooldown": 2880,
+          "viewer": "The fields drone with bees; honey thickens in every hollow log."
+        }
+      ],
+      "links": [
+        "03-craft",
+        "ecology.grass_biomass",
+        "climate.temperature",
+        "climate.lux",
+        "micro.insect_vectors"
+      ],
+      "micro_subsystems": [
+        "ecology.colony_thermoregulation",
+        "ecology.floral_calendar",
+        "ecology.parasite_mite"
+      ],
+      "era_scaled_params": [
+        "colony_stress"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.2
+        ],
+        "2": [
+          1.5
+        ],
+        "3": [
+          1.8
+        ],
+        "4": [
+          2.2
+        ]
+      },
+      "notes": "era_intensity raises colony stress - monoculture and clearing kill pollinators, hitting yields (tradeoff).",
+      "params": {
+        "season_mult": "seasonal window",
+        "era_intensity": 1.0,
+        "refuge": 0.5,
+        "colony_stress": 0.1
+      },
+      "mutable": true,
+      "delta_decay": 0.002
+    },
+    {
+      "id": "ecology.soil_fertility",
+      "name": "Soil Fertility / Nutrients",
+      "domain": "ecology",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "N",
+          "init": 0.7,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1"
+        }
+      ],
+      "tick_formula": "N += (litter_in*Dc*0.02 + fixation*0.001 + fallow_rest - crop_uptake*cult_area - 0.003*leach*max(0,S-0.85))*dt; crop_uptake = 0.004*cult_area*era_intensity; N = clamp(N, 0.05, 1)",
+      "restore": "litter + fixation + fallow inflows vs uptake + leaching outflows; Liebig floor prevents total sterility",
+      "science": "Soil nutrient cycles (N/P/K pools): mineralization from litter (linked to decomposition), crop uptake, leaching, fallow recovery; Liebig's law of the minimum",
+      "inputs": [
+        "micro.soil_decomp",
+        "ecology.soil_moisture"
+      ],
+      "hooks": {
+        "difficulty": {
+          "poor_soil": "N<0.3 => +0.3 (farming)"
+        },
+        "modifiers": {
+          "rich_loam": "N>0.8 => 1.10 (farming)"
+        },
+        "drives": {},
+        "perception": {
+          "thin_soil": "N<0.2"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "ecology.fertility.exhausted_field",
+          "trigger": "N<0.2 after 30+ days cultivation",
+          "cooldown": 14400,
+          "viewer": "The field yields dust and thistles; the elders remember when it fed a hundred."
+        },
+        {
+          "type": "ecology.fertility.ash_fertilizer",
+          "trigger": "N spike >0.85 after fire",
+          "cooldown": 14400,
+          "viewer": "Where the fire scoured the ground, a shocking green rises from the ash."
+        },
+        {
+          "type": "ecology.fertility.fallow_recovery",
+          "trigger": "N>0.7 after fallow period",
+          "cooldown": 14400,
+          "viewer": "Left alone, the old field has healed itself; clover and vetch knit the soil back together."
+        }
+      ],
+      "links": [
+        "03-craft",
+        "micro.soil_decomp",
+        "micro.weed_competition",
+        "resource.forage_stock",
+        "ecology.grass_biomass"
+      ],
+      "micro_subsystems": [
+        "ecology.nitrogen_fixation",
+        "ecology.terra_preta",
+        "ecology.salination"
+      ],
+      "era_scaled_params": [
+        "crop_uptake",
+        "fallow_rest"
+      ],
+      "era_profile": {
+        "0": [
+          1.0,
+          1.0
+        ],
+        "1": [
+          1.2,
+          1.0
+        ],
+        "2": [
+          1.5,
+          0.9
+        ],
+        "3": [
+          1.9,
+          0.8
+        ],
+        "4": [
+          2.4,
+          0.7
+        ]
+      },
+      "notes": "Intensive era farming drains soil faster; fallow rest weakens - the Malthusian tension engine.",
+      "params": {
+        "litter_in": 1.0,
+        "fixation": 0.001,
+        "crop_uptake": 0.004,
+        "fallow_rest": 0.002,
+        "leach": 0.003,
+        "cult_area": 0.3,
+        "era_intensity": 1.0
+      },
+      "mutable": true,
+      "delta_decay": 0.001,
+      "causal_agent_triggers": [
+        {
+          "action": "farm",
+          "var": "N",
+          "delta": -0.012
+        },
+        {
+          "action": "fallow",
+          "var": "N",
+          "delta": 0.005
+        },
+        {
+          "action": "slash_burn",
+          "var": "N",
+          "delta": 0.03
+        }
+      ]
+    },
+    {
+      "id": "ecology.forest_stock",
+      "name": "Forest Regeneration",
+      "domain": "ecology",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "F",
+          "init": 0.8,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 biomass"
+        }
+      ],
+      "tick_formula": "F += r_f*F*(1-F/K_f)*f(S,0.2,0.8) - fire_loss - harvest + 0.001*seed_dispersal; F = clamp(F, 0.005, 1)",
+      "restore": "logistic growth with moisture window; disturbance losses (fire, harvest) bounded",
+      "science": "Forest gap dynamics: logistic stand growth, disturbance mortality (fire), seed dispersal regeneration",
+      "inputs": [
+        "ecology.soil_moisture",
+        "disaster.fire_index"
+      ],
+      "hooks": {
+        "difficulty": {
+          "dense_woods": "F>0.85 => +0.25 (movement)"
+        },
+        "modifiers": {
+          "cover": "F>0.6 => 1.10 (stealth)"
+        },
+        "drives": {},
+        "perception": {
+          "green_wall": "F>0.9"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "ecology.forest.regrowth",
+          "trigger": "F crosses 0.5 upward after disturbance",
+          "cooldown": 14400,
+          "viewer": "Saplings shoulder up through the old burn; the forest is coming back."
+        },
+        {
+          "type": "ecology.forest.deforested",
+          "trigger": "F<0.1",
+          "cooldown": 14400,
+          "viewer": "Stumps stand in ranks to the horizon. The wind has nothing left to sing through."
+        }
+      ],
+      "links": [
+        "resource.wood_stock",
+        "disaster.fire_index",
+        "ecology.soil_fertility",
+        "micro.wildlife_habituation",
+        "resource.game_stock"
+      ],
+      "micro_subsystems": [
+        "ecology.gap_dynamics",
+        "ecology.seed_bank",
+        "ecology.old_growth_refugia"
+      ],
+      "era_scaled_params": [
+        "r_f",
+        "harvest"
+      ],
+      "era_profile": {
+        "0": [
+          1.0,
+          1.0
+        ],
+        "1": [
+          1.0,
+          1.0
+        ],
+        "2": [
+          1.1,
+          1.0
+        ],
+        "3": [
+          1.2,
+          1.0
+        ],
+        "4": [
+          1.3,
+          1.0
+        ]
+      },
+      "notes": "harvest scales with era (shipbuilding, smelting charcoal) - wood becomes a strategic resource.",
+      "params": {
+        "r_f": 0.004,
+        "K_f": 1.0,
+        "fire_loss": 0.0,
+        "harvest": 0.0,
+        "seed_dispersal": 0.001
+      },
+      "mutable": true,
+      "delta_decay": 0.0008,
+      "causal_agent_triggers": [
+        {
+          "action": "deforest",
+          "var": "F",
+          "delta": -0.02
+        },
+        {
+          "action": "plant_trees",
+          "var": "F",
+          "delta": 0.005
+        }
+      ]
+    },
+    {
+      "id": "physio.energy_balance",
+      "name": "Energy Balance / Nutrition",
+      "domain": "physio",
+      "tier": 0,
+      "scope": "agent",
+      "state": [
+        {
+          "name": "E",
+          "init": 0.8,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 store"
+        },
+        {
+          "name": "Fat",
+          "init": 0.3,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 reserve"
+        }
+      ],
+      "tick_formula": "BMR = 0.02 + 0.001*max(0, 15-T)*0.1 + 0.02*age_factor; act_cost = action_energy*0.001; E += intake_rate - BMR - act_cost; if E<0.05: Fat -= 0.01, health -= 0.002; if Fat<0 and E<0.02: starvation += 0.01; E = clamp(E, 0, 1)",
+      "restore": "intake vs expenditure; fat buffer absorbs deficits before health damage",
+      "science": "Harris-Benedict energy balance: intake - BMR(T, mass, age) - activity; cold-induced thermogenesis raises BMR; starvation cascades",
+      "inputs": [
+        "climate.temperature",
+        "res.forage_stock"
+      ],
+      "hooks": {
+        "difficulty": {
+          "famished": "E<0.2 => +0.4 (all actions)",
+          "weak": "E<0.4 => +0.2"
+        },
+        "modifiers": {
+          "fed": "E>0.7 => 1.05",
+          "starving": "E<0.15 => 0.85"
+        },
+        "drives": {
+          "survival": "E<0.3 => +0.3"
+        },
+        "perception": {
+          "hunger_gnaw": "E<0.25"
+        },
+        "accumulators": {
+          "progress": "E mean > 0.7 => +0.001"
+        }
+      },
+      "events": [
+        {
+          "type": "physio.energy.hunger_gnaw",
+          "trigger": "E<0.25",
+          "cooldown": 1440,
+          "viewer": "Hunger gnaws at the belly; the simplest task takes twice the will."
+        },
+        {
+          "type": "physio.energy.starvation",
+          "trigger": "E<0.02 and Fat<0.01",
+          "cooldown": 1440,
+          "viewer": "Too weak to rise, they lie where they fell; the camp goes quiet around them."
+        },
+        {
+          "type": "physio.energy.feast",
+          "trigger": "E>0.9 after a glut",
+          "cooldown": 2880,
+          "viewer": "Bellies full for the first time in weeks; laughter bounces off the trees."
+        }
+      ],
+      "links": [
+        "physio.fatigue",
+        "patho.parasites",
+        "02-stage2",
+        "04-drives",
+        "psych.morale",
+        "resource.forage_stock"
+      ],
+      "micro_subsystems": [
+        "physio.micronutrient_deficiency",
+        "physio.child_growth",
+        "physio.lactation_cost"
+      ],
+      "era_scaled_params": [
+        "BMR_base"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.0
+        ],
+        "2": [
+          1.0
+        ],
+        "3": [
+          1.0
+        ],
+        "4": [
+          1.0
+        ]
+      },
+      "notes": "intake_rate from eating actions (03 system family) + forage; action_energy from 03 costs.",
+      "params": {
+        "BMR_base": 0.02,
+        "age_factor": 0.5,
+        "action_energy": 10.0,
+        "intake_rate": 0.05,
+        "health": 1.0
+      },
+      "mutable": true,
+      "delta_decay": 0.005
+    },
+    {
+      "id": "physio.hydration",
+      "name": "Hydration Balance",
+      "domain": "physio",
+      "tier": 0,
+      "scope": "agent",
+      "state": [
+        {
+          "name": "Wb",
+          "init": 0.8,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 body water"
+        }
+      ],
+      "tick_formula": "sweat = 0.02*f(T,25,40)*activity_mult; Wb += drink_rate - 0.01 - sweat - disease_loss; if Wb<0.05: heat_injury += 0.01; Wb = clamp(Wb, 0, 1)",
+      "restore": "drink intake vs basal + sweat + disease losses - a bounded intake/loss balance",
+      "science": "Body water balance: intake vs insensible loss + thermoregulatory sweating; dehydration -> heat injury cascade",
+      "inputs": [
+        "climate.temperature",
+        "res.water_sources"
+      ],
+      "hooks": {
+        "difficulty": {
+          "parched": "Wb<0.25 => +0.3"
+        },
+        "modifiers": {
+          "dehydrated": "Wb<0.2 => 0.88"
+        },
+        "drives": {
+          "survival": "Wb<0.3 => +0.3"
+        },
+        "perception": {
+          "dry_mouth": "Wb<0.3"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "physio.hydration.parched",
+          "trigger": "Wb<0.2",
+          "cooldown": 1440,
+          "viewer": "Their lips crack and their speech comes out in rust; water is all anyone dreams of."
+        },
+        {
+          "type": "physio.hydration.heat_collapse",
+          "trigger": "Wb<0.05 and T>32",
+          "cooldown": 1440,
+          "viewer": "They crumple mid-stride, skin burning and dry; the others drag them to the shade."
+        }
+      ],
+      "links": [
+        "resource.water_sources",
+        "patho.waterborne",
+        "physio.thermoregulation",
+        "04-drives",
+        "02-stage2"
+      ],
+      "micro_subsystems": [
+        "physio.electrolyte_loss",
+        "physio.water_poisoning",
+        "physio.kidney_stress"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "drink_rate from drinking actions; contaminated water trades hydration for disease risk (patho.waterborne).",
+      "params": {
+        "activity_mult": 1.0,
+        "drink_rate": 0.03,
+        "disease_loss": 0.0
+      },
+      "mutable": true,
+      "delta_decay": 0.005
+    },
+    {
+      "id": "physio.fatigue",
+      "name": "Fatigue & Sleep Debt",
+      "domain": "physio",
+      "tier": 0,
+      "scope": "agent",
+      "state": [
+        {
+          "name": "Fg",
+          "init": 0.1,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1"
+        },
+        {
+          "name": "Debt",
+          "init": 0,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1"
+        }
+      ],
+      "tick_formula": "Fg += action_load*0.001*(1 - fitness) - 0.05*sleeping; if awake and hour>16: Debt += 0.001; Fg = clamp(Fg, 0, 1); if Fg>0.95: forced_sleep",
+      "restore": "sleep recovery discharges both Fg and Debt (Process S homeostat)",
+      "science": "Exercise fatigue (glycogen, metabolite accumulation) + sleep homeostasis (Process S accumulates awake, discharges in sleep)",
+      "inputs": [],
+      "hooks": {
+        "difficulty": {
+          "worn": "Fg>0.7 => +0.3",
+          "exhausted": "Fg>0.85 => +0.5"
+        },
+        "modifiers": {
+          "tired_hands": "Fg>0.75 => 0.90"
+        },
+        "drives": {
+          "rest": "Fg>0.7 => +0.25"
+        },
+        "perception": {
+          "heavy_eyes": "Fg>0.8"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "physio.fatigue.collapse",
+          "trigger": "Fg>0.95",
+          "cooldown": 2880,
+          "viewer": "They simply fold to the ground mid-task and sleep where they fall."
+        },
+        {
+          "type": "physio.fatigue.rested",
+          "trigger": "Fg<0.1 and Debt<0.1 at dawn",
+          "cooldown": 1440,
+          "viewer": "They wake clear-eyed, the night having done its quiet work."
+        }
+      ],
+      "links": [
+        "02-stage2",
+        "physio.energy_balance",
+        "physio.sleep_quality",
+        "03-actions",
+        "psych.stress_load"
+      ],
+      "micro_subsystems": [
+        "physio.muscle_recovery",
+        "physio.microsleep",
+        "physio.chronic_fatigue"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "action_load from 03 costs; sleeping flag from sleep action.",
+      "params": {
+        "action_load": 10.0,
+        "fitness": 0.5,
+        "sleeping": 0.0,
+        "awake": 1.0
+      },
+      "mutable": true,
+      "delta_decay": 0.01
+    },
+    {
+      "id": "physio.thermoregulation",
+      "name": "Body Temperature Regulation",
+      "domain": "physio",
+      "tier": 0,
+      "scope": "agent",
+      "state": [
+        {
+          "name": "Tb",
+          "init": 36.5,
+          "range": [
+            30,
+            42
+          ],
+          "unit": "C"
+        }
+      ],
+      "tick_formula": "T_eff = T - 0.3*W_wind_chill; shiver = 0.04*max(0, 35-Tb); prod = 0.085 + 0.02*activity + shiver; loss = 0.008*(Tb - T_eff)*clothing + 0.04*max(0, Tb-37.2); Tb += (prod - loss)/heat_cap; if Tb<35: hypothermia += 0.01; if Tb>39: heat_illness += 0.01",
+      "restore": "production vs loss balance; shiver/sweat negative feedbacks drive Tb back toward 36.5",
+      "science": "Human thermoregulation: metabolic heat production + shivering vs convective/radiative/evaporative loss; wind chill; clothing insulation",
+      "inputs": [
+        "climate.temperature",
+        "climate.wind"
+      ],
+      "hooks": {
+        "difficulty": {
+          "shivering": "Tb<36 => +0.3"
+        },
+        "modifiers": {
+          "cold_hands": "Tb<35.5 => 0.88"
+        },
+        "drives": {
+          "survival": "Tb<35.5 or Tb>39 => +0.3"
+        },
+        "perception": {
+          "teeth_chatter": "Tb<36"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "physio.thermo.hypothermia",
+          "trigger": "Tb<34.5",
+          "cooldown": 1440,
+          "viewer": "Their hands go clumsy, then still; the cold is eating them from the inside."
+        },
+        {
+          "type": "physio.thermo.fever_spike",
+          "trigger": "Tb>39.5 (infection-driven)",
+          "cooldown": 1440,
+          "viewer": "They burn with a dry, unnatural heat; sweat runs and does nothing."
+        }
+      ],
+      "links": [
+        "climate.temperature",
+        "climate.wind",
+        "physio.hydration",
+        "02-stage2",
+        "patho.wound_infection"
+      ],
+      "micro_subsystems": [
+        "physio.frostbite_progression",
+        "physio.clothing_insulation",
+        "physio.sweat_adaptation"
+      ],
+      "era_scaled_params": [
+        "clothing"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.3
+        ],
+        "2": [
+          1.6
+        ],
+        "3": [
+          1.9
+        ],
+        "4": [
+          2.2
+        ]
+      },
+      "notes": "clothing factor from crafted gear (03) - technology is survival insulation. Fever ties infection to fever_spike.",
+      "params": {
+        "activity": 1.0,
+        "clothing": 0.65,
+        "W_wind_chill": 1.0,
+        "heat_cap": 12.0
+      },
+      "mutable": true,
+      "delta_decay": 0.01
+    },
+    {
+      "id": "physio.wound_healing",
+      "name": "Wound Healing & Scarring",
+      "domain": "physio",
+      "tier": 0,
+      "scope": "agent",
+      "state": [
+        {
+          "name": "Wsv",
+          "init": 0,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 severity"
+        },
+        {
+          "name": "Scar",
+          "init": 0,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 memory salience"
+        }
+      ],
+      "tick_formula": "heal = 0.01*heal_base*(0.5 + 0.5*nutrition)*(1 + rest_bonus)*(1 - 0.5*Inf); Wsv -= heal*Wsv; Wsv += new_wounds; Scar += 0.05*deep_wound - 0.001*Scar",
+      "restore": "healing term is proportional to remaining severity (exponential decay shape); infection slows it",
+      "science": "Wound healing cascade: inflammation -> proliferation -> remodeling; nutrition- and rest-dependent; infection complication; scar tissue as durable memory",
+      "inputs": [
+        "physio.energy_balance",
+        "patho.wound_infection"
+      ],
+      "hooks": {
+        "difficulty": {
+          "injured": "Wsv>0.4 => +0.35",
+          "badly_hurt": "Wsv>0.7 => +0.6"
+        },
+        "modifiers": {
+          "hobbled": "Wsv>0.5 => 0.85"
+        },
+        "drives": {
+          "survival": "Wsv>0.6 => +0.2"
+        },
+        "perception": {
+          "pain_jolt": "Wsv jumps >0.3"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "physio.wound.scab_falls",
+          "trigger": "Wsv<0.1 after injury",
+          "cooldown": 1440,
+          "viewer": "The scab finally falls away, leaving pale new skin that remembers the cut."
+        },
+        {
+          "type": "physio.wound.festering",
+          "trigger": "Inf>0.5",
+          "cooldown": 1440,
+          "viewer": "The wound weeps yellow and the smell turns sweet; the healer's hands tremble."
+        }
+      ],
+      "links": [
+        "patho.wound_infection",
+        "physio.energy_balance",
+        "02-stage2",
+        "04-memory",
+        "psych.stress_load"
+      ],
+      "micro_subsystems": [
+        "physio.bone_healing",
+        "physio.chronic_pain",
+        "physio.disinfectant_knowledge"
+      ],
+      "era_scaled_params": [
+        "heal_base"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.0
+        ],
+        "2": [
+          1.2
+        ],
+        "3": [
+          1.5
+        ],
+        "4": [
+          1.8
+        ]
+      },
+      "notes": "heal_base rises with medicine knowledge (03 era 3+) - first-aid is a discovered technique.",
+      "params": {
+        "heal_base": 0.01,
+        "nutrition": 1.0,
+        "rest_bonus": 0.2,
+        "new_wounds": 0.0,
+        "deep_wound": 0.0
+      },
+      "mutable": true,
+      "delta_decay": 0.005
+    },
+    {
+      "id": "physio.sleep_quality",
+      "name": "Sleep Quality & Consolidation",
+      "domain": "physio",
+      "tier": 0,
+      "scope": "agent",
+      "state": [
+        {
+          "name": "Ps",
+          "init": 0.3,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 pressure"
+        },
+        {
+          "name": "Qsl",
+          "init": 0.6,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 quality"
+        }
+      ],
+      "tick_formula": "Ps += 0.02*awake - 0.1*sleeping; Qsl = clamp(0.25 + 0.25*(1-noise) + 0.2*comfort_bedding + 0.15*temp_comfort + 0.15*(1 if L<0.05 else 0) - 0.3*danger_near, 0, 1); consolidation = Qsl*0.3*Ps_sleep_session",
+      "restore": "sleep discharges Ps (Process S); Qsl bounded by environment terms",
+      "science": "Two-process sleep model (Process S homeostat + Process C circadian); sleep quality from environmental comfort; memory consolidation during deep sleep",
+      "inputs": [
+        "climate.lux",
+        "psych.fear_state"
+      ],
+      "hooks": {
+        "difficulty": {
+          "sleepy": "Ps>0.7 => +0.25"
+        },
+        "modifiers": {
+          "foggy": "Ps>0.8 => 0.90"
+        },
+        "drives": {
+          "rest": "Ps>0.6 => +0.2"
+        },
+        "perception": {
+          "nodding_off": "Ps>0.85"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "physio.sleep.nightmare_wake",
+          "trigger": "Qsl<0.2 and fear>0.5",
+          "cooldown": 1440,
+          "viewer": "They bolt awake screaming, drenched; the whole camp stirs and cannot settle."
+        },
+        {
+          "type": "physio.sleep.insomnia_streak",
+          "trigger": "Ps>0.9 for 3 days",
+          "cooldown": 4320,
+          "viewer": "Three nights without rest; their eyes sink and their hands shake."
+        }
+      ],
+      "links": [
+        "physio.fatigue",
+        "psych.stress_load",
+        "04-memory",
+        "psych.fear_state",
+        "micro.insect_vectors"
+      ],
+      "micro_subsystems": [
+        "physio.circadian_shift",
+        "physio.parasomnia",
+        "physio.dream_encoding"
+      ],
+      "era_scaled_params": [
+        "comfort_bedding"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.7
+        ],
+        "2": [
+          2.3
+        ],
+        "3": [
+          2.8
+        ],
+        "4": [
+          3.3
+        ]
+      },
+      "notes": "consolidation gates episodic->semantic memory transfer (04) - sleep deprivation literally dumbs the agent.",
+      "params": {
+        "noise": 0.3,
+        "comfort_bedding": 0.3,
+        "temp_comfort": 0.7,
+        "danger_near": 0.0,
+        "Ps_sleep_session": 1.0
+      },
+      "mutable": true,
+      "delta_decay": 0.01
+    },
+    {
+      "id": "patho.zoonosis",
+      "name": "Zoonotic Spillover",
+      "domain": "patho",
+      "tier": 0,
+      "scope": "population",
+      "state": [
+        {
+          "name": "I",
+          "init": 0,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "infected fraction"
+        },
+        {
+          "name": "R",
+          "init": 0,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "recovered fraction"
+        }
+      ],
+      "tick_formula": "S_frac = 1 - I - R; beta = 0.01*contact_rate*reservoir_load*era_density; gamma = 0.07; dI = beta*S_frac*I - gamma*I; dR = gamma*I; I += dI; R += dR; R0 = beta/gamma",
+      "restore": "S compartment depletion burns the epidemic out; R accumulates immunity",
+      "science": "SIR compartmental model with zoonotic reservoir spillover term; R0 threshold dynamics; disease course ~14 days (gamma=0.07/tick)",
+      "inputs": [
+        "ecology.predator_prey",
+        "micro.wildlife_habituation"
+      ],
+      "hooks": {
+        "difficulty": {
+          "sick": "I local >0.05 => +0.3 (labor)"
+        },
+        "modifiers": {
+          "fever_weak": "I agent => 0.85"
+        },
+        "drives": {
+          "survival": "I local >0.2 => +0.2"
+        },
+        "perception": {
+          "first_sick": "I crosses 0.02"
+        },
+        "accumulators": {
+          "chaos": "I>0.3 => +0.001/tick"
+        }
+      },
+      "events": [
+        {
+          "type": "patho.zoonosis.first_sick",
+          "trigger": "I crosses 0.02",
+          "cooldown": 1440,
+          "viewer": "The hunter comes back with a fever that will not break; something passed from the kill."
+        },
+        {
+          "type": "patho.zoonosis.epidemic",
+          "trigger": "I>0.2",
+          "cooldown": 4320,
+          "viewer": "Half the village burns with fever at once; the healthy argue about who flees and who stays."
+        },
+        {
+          "type": "patho.zoonosis.immunity_wave",
+          "trigger": "R>0.5 and I<0.05",
+          "cooldown": 14400,
+          "viewer": "The sickness has spent itself. Those who survived move through camp like ghosts, marked but alive."
+        }
+      ],
+      "links": [
+        "ecology.predator_prey",
+        "micro.wildlife_habituation",
+        "06-gossip",
+        "psych.fear_state",
+        "disaster.pandemic_potential"
+      ],
+      "micro_subsystems": [
+        "patho.reservoir_cycle",
+        "patho.strain_drift",
+        "patho.vaccination_analog"
+      ],
+      "era_scaled_params": [
+        "contact_rate",
+        "reservoir_load"
+      ],
+      "era_profile": {
+        "0": [
+          1.0,
+          1.0
+        ],
+        "1": [
+          1.25,
+          1.0
+        ],
+        "2": [
+          1.5,
+          1.2
+        ],
+        "3": [
+          1.75,
+          1.4
+        ],
+        "4": [
+          2.0,
+          1.5
+        ]
+      },
+      "notes": "Domestication (era 1+) raises reservoir_load - living with animals breeds new plagues.",
+      "params": {
+        "contact_rate": 0.008,
+        "reservoir_load": 1.0,
+        "era_density": 1.0,
+        "gamma": 0.07
+      },
+      "mutable": true,
+      "delta_decay": 0.001
+    },
+    {
+      "id": "patho.waterborne",
+      "name": "Waterborne Disease / Bloom-fever",
+      "domain": "patho",
+      "tier": 0,
+      "scope": "population",
+      "state": [
+        {
+          "name": "Cw",
+          "init": 0.1,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "contamination"
+        },
+        {
+          "name": "Ob",
+          "init": 0,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "outbreak intensity"
+        }
+      ],
+      "tick_formula": "Cw += fecal_load + 0.3*flood_mix + 0.2*bloom_toxin - dilution*0.05 - treatment*0.1; Ob += (Cw*(1-hygiene) - gamma_w*Ob); hygiene = era_sanitation; Cw = clamp(Cw, 0, 1)",
+      "restore": "dilution (flow) and treatment (boiling, era 2+) remove contamination; outbreak self-limits via immunity",
+      "science": "Fecal-oral transmission (cholera analog); contamination from sanitation deficit and flood mixing; algal toxin route (bloom-fever, OpenGenesis-native) from eutrophic water; boiling = era-2 knowledge",
+      "inputs": [
+        "ecology.water_body",
+        "disaster.flood_index",
+        "res.water_sources"
+      ],
+      "hooks": {
+        "difficulty": {
+          "sickened": "Ob>0.1 => +0.3"
+        },
+        "modifiers": {
+          "weak_gut": "Ob agent => 0.85"
+        },
+        "drives": {
+          "survival": "Ob>0.3 => +0.2"
+        },
+        "perception": {
+          "bad_water": "Cw>0.4"
+        },
+        "accumulators": {
+          "chaos": "Ob>0.25 => +0.001/tick"
+        }
+      },
+      "events": [
+        {
+          "type": "patho.waterborne.vomiting_sickness",
+          "trigger": "Ob>0.3",
+          "cooldown": 4320,
+          "viewer": "A child drinks from the river and sickens within the day; the elders whisper the vomiting sickness has returned."
+        },
+        {
+          "type": "patho.waterborne.bloom_fever",
+          "trigger": "Ob>0.5 and Alg>0.6",
+          "cooldown": 4320,
+          "viewer": "Green water, then green fever: those who drank the scummed pools burn and shake. The river has turned on them."
+        },
+        {
+          "type": "patho.waterborne.clean_spring",
+          "trigger": "Cw<0.05 after treatment adopted",
+          "cooldown": 14400,
+          "viewer": "Someone boiled the water and nobody died this season. The camp repeats the ritual without knowing why."
+        }
+      ],
+      "links": [
+        "resource.water_sources",
+        "ecology.water_body",
+        "disaster.flood_index",
+        "03-actions",
+        "06-norms"
+      ],
+      "micro_subsystems": [
+        "patho.bloom_toxin_cycle",
+        "patho.sanitation_technology",
+        "patho.herd_water_immunity"
+      ],
+      "era_scaled_params": [
+        "fecal_load",
+        "treatment"
+      ],
+      "era_profile": {
+        "0": [
+          1.0,
+          0.0
+        ],
+        "1": [
+          1.2,
+          0.1
+        ],
+        "2": [
+          1.4,
+          0.5
+        ],
+        "3": [
+          1.6,
+          0.8
+        ],
+        "4": [
+          1.8,
+          1.2
+        ]
+      },
+      "notes": "Sanitation is a discovered technique (03) - until then, cities are disease pumps. Bloom-fever is the native analog.",
+      "params": {
+        "fecal_load": 0.002,
+        "flood_mix": 0.0,
+        "bloom_toxin": 0.0,
+        "dilution": 0.05,
+        "treatment": 1.0,
+        "hygiene": 0.3,
+        "era_sanitation": 0.2,
+        "gamma_w": 0.05
+      },
+      "mutable": true,
+      "delta_decay": 0.002,
+      "causal_agent_triggers": [
+        {
+          "action": "dump_sewage",
+          "var": "Cw",
+          "delta": 0.03
+        },
+        {
+          "action": "boil_water",
+          "var": "Cw",
+          "delta": -0.02
+        }
+      ]
+    },
+    {
+      "id": "patho.parasites",
+      "name": "Parasite Burden",
+      "domain": "patho",
+      "tier": 0,
+      "scope": "agent",
+      "state": [
+        {
+          "name": "Pb",
+          "init": 0.1,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 burden"
+        }
+      ],
+      "tick_formula": "Pb += exposure(soil_contact, raw_water, undercooked)*0.002 - 0.004*treatment_knowledge - 0.001*immune; nutrition_loss = 0.1*Pb; fatigue_penalty = 0.15*Pb",
+      "restore": "immune response and treatment knowledge (herbal, era 2+) slowly clear burden",
+      "science": "Helminth/intestinal parasite ecology: fecal-oral or vector exposure, chronic nutritional drain, growth stunting in children, treatment by anthelmintic knowledge",
+      "inputs": [
+        "patho.waterborne"
+      ],
+      "hooks": {
+        "difficulty": {
+          "bloated": "Pb>0.5 => +0.25"
+        },
+        "modifiers": {
+          "drained": "Pb>0.4 => 0.90"
+        },
+        "drives": {},
+        "perception": {
+          "pale_children": "Pb>0.5 in children"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "patho.parasites.bloated_bellies",
+          "trigger": "Pb>0.5 in children",
+          "cooldown": 7200,
+          "viewer": "The children's bellies swell on empty stomachs; they eat and eat and stay thin."
+        },
+        {
+          "type": "patho.parasites.deworming_ritual",
+          "trigger": "treatment knowledge discovered",
+          "cooldown": 14400,
+          "viewer": "An old woman grinds bitter bark into tea; the children vomit worms and the village calls it medicine."
+        }
+      ],
+      "links": [
+        "physio.energy_balance",
+        "patho.waterborne",
+        "04-lineage",
+        "06-culture",
+        "resource.forage_stock"
+      ],
+      "micro_subsystems": [
+        "patho.helminth_lifecycle",
+        "patho.vector_host",
+        "patho.herbal_knowledge"
+      ],
+      "era_scaled_params": [
+        "treatment_knowledge"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.25
+        ],
+        "2": [
+          1.5
+        ],
+        "3": [
+          1.75
+        ],
+        "4": [
+          2.0
+        ]
+      },
+      "notes": "Chronic burden steals nutrition from children - a quiet generational tax on growth.",
+      "params": {
+        "exposure": "contact function",
+        "soil_contact": 1.0,
+        "raw_water": 0.5,
+        "undercooked": 0.3,
+        "treatment_knowledge": 0.2,
+        "immune": 0.3
+      },
+      "mutable": false
+    },
+    {
+      "id": "patho.wound_infection",
+      "name": "Wound Infection / Gray-scab",
+      "domain": "patho",
+      "tier": 0,
+      "scope": "agent",
+      "state": [
+        {
+          "name": "Inf",
+          "init": 0,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 infection"
+        }
+      ],
+      "tick_formula": "Inf += (dirt_load*Wsv*0.05 - immune*0.01); if Inf>0.9: sepsis_risk += 0.05; if poultice or cautery: Inf -= 0.05*treatment_eff",
+      "restore": "immune response (thermoregulation + nutrition dependent); treatment knowledge removes infection",
+      "science": "Bacterial wound infection: inoculum (dirt) x wound severity vs immune response; sepsis progression; poultice/cautery as early interventions",
+      "inputs": [
+        "physio.wound_healing",
+        "physio.thermoregulation",
+        "physio.energy_balance"
+      ],
+      "hooks": {
+        "difficulty": {
+          "septic": "Inf>0.7 => +0.5"
+        },
+        "modifiers": {
+          "feverish": "Inf>0.4 => 0.88"
+        },
+        "drives": {
+          "survival": "Inf>0.6 => +0.2"
+        },
+        "perception": {
+          "red_streak": "Inf>0.4"
+        },
+        "accumulators": {
+          "cruelty": "sepsis death witnessed => +0.02"
+        }
+      },
+      "events": [
+        {
+          "type": "patho.infection.red_streak",
+          "trigger": "Inf>0.4",
+          "cooldown": 1440,
+          "viewer": "A red line crawls up the arm from the gash, hot to the touch. The healer's face goes still."
+        },
+        {
+          "type": "patho.infection.sepsis",
+          "trigger": "Inf>0.85",
+          "cooldown": 1440,
+          "viewer": "The wound turns black at the edges and the fever turns to delirium; the camp prepares for the worst."
+        },
+        {
+          "type": "patho.infection.healer_art",
+          "trigger": "first successful treatment",
+          "cooldown": 14400,
+          "viewer": "They packed the wound with crushed leaves and the redness stopped. The healer gains a name."
+        }
+      ],
+      "links": [
+        "physio.wound_healing",
+        "physio.thermoregulation",
+        "03-knowledge",
+        "06-reputation",
+        "psych.grief_trauma"
+      ],
+      "micro_subsystems": [
+        "patho.sepsis_stages",
+        "patho.antiseptic_knowledge",
+        "patho.necrosis"
+      ],
+      "era_scaled_params": [
+        "treatment_eff"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.33
+        ],
+        "2": [
+          1.67
+        ],
+        "3": [
+          2.0
+        ],
+        "4": [
+          2.33
+        ]
+      },
+      "notes": "Gray-scab is the native name for necrotic wound infection in world lore.",
+      "params": {
+        "dirt_load": 1.0,
+        "immune": 0.3,
+        "treatment_eff": 0.3,
+        "poultice": 0.0,
+        "cautery": 0.0
+      },
+      "mutable": false
+    },
+    {
+      "id": "patho.airborne",
+      "name": "Airborne Respiratory Disease",
+      "domain": "patho",
+      "tier": 0,
+      "scope": "population",
+      "state": [
+        {
+          "name": "Ia",
+          "init": 0.0,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "prevalence"
+        },
+        {
+          "name": "Ra",
+          "init": 0.0,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "recovered fraction"
+        }
+      ],
+      "tick_formula": "R0 = 1.5*base * crowding * (1/ventilation) * humidity_season * era_trade; dIa = (R0-1)*gamma_a*Ia*(1-Ia-Ra); Ra += gamma_a*Ia",
+      "restore": "herd immunity burnout; seasonal forcing reduces R0 in summer",
+      "science": "Airborne SIR with R0 shaped by crowding, ventilation, humidity seasonality (influenza-like winter peaks), and connectivity",
+      "inputs": [
+        "climate.humidity",
+        "climate.temperature"
+      ],
+      "hooks": {
+        "difficulty": {
+          "epidemic_winter": "Ia>0.15 => +0.3"
+        },
+        "modifiers": {
+          "coughing": "Ia agent => 0.88"
+        },
+        "drives": {
+          "survival": "Ia>0.3 => +0.2"
+        },
+        "perception": {
+          "winter_cough": "Ia crosses 0.1"
+        },
+        "accumulators": {
+          "chaos": "Ia>0.35 => +0.001/tick"
+        }
+      },
+      "events": [
+        {
+          "type": "patho.airborne.winter_cough",
+          "trigger": "Ia crosses 0.1",
+          "cooldown": 2880,
+          "viewer": "The cough starts in one hut and spreads like it is passed hand to hand; by week's end the whole village rasps."
+        },
+        {
+          "type": "patho.airborne.quarantine_choice",
+          "trigger": "Ia>0.25 and era>=3",
+          "cooldown": 4320,
+          "viewer": "The council debates sealing the sick hut. To shut it is to condemn; to open it is to share. They argue until dusk."
+        }
+      ],
+      "links": [
+        "climate.humidity",
+        "climate.temperature",
+        "06-gossip",
+        "04-communication",
+        "disaster.pandemic_potential"
+      ],
+      "micro_subsystems": [
+        "patho.strain_seasonality",
+        "patho.ventilation_tech",
+        "patho.herd_threshold"
+      ],
+      "era_scaled_params": [
+        "crowding",
+        "era_trade"
+      ],
+      "era_profile": {
+        "0": [
+          1.0,
+          1.0
+        ],
+        "1": [
+          1.25,
+          1.0
+        ],
+        "2": [
+          1.75,
+          1.8
+        ],
+        "3": [
+          2.25,
+          2.6
+        ],
+        "4": [
+          2.75,
+          3.5
+        ]
+      },
+      "notes": "Cities (era 2+) are the disease's best friend; trade routes are its highways.",
+      "params": {
+        "base": 1.5,
+        "crowding": 0.8,
+        "ventilation": 1.0,
+        "humidity_season": 1.0,
+        "era_trade": 1.0,
+        "gamma_a": 0.05
+      },
+      "mutable": true,
+      "delta_decay": 0.001
+    },
+    {
+      "id": "patho.spoilage",
+      "name": "Food Spoilage",
+      "domain": "patho",
+      "tier": 0,
+      "scope": "population",
+      "state": [
+        {
+          "name": "Spo",
+          "init": 0,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 per food stock"
+        }
+      ],
+      "tick_formula": "Spo += 0.002*Q10(T_storage, 4)*dt; preserved = drying or salting or smoking; if Spo>0.8: food_poisoning_risk = 0.3",
+      "restore": "food consumed before spoilage; preservation techniques (era knowledge) hold Spo near 0",
+      "science": "Food microbiology: Arrhenius/Q10 bacterial growth vs storage temperature; preservation by water activity reduction (drying, salting, smoking)",
+      "inputs": [
+        "climate.temperature",
+        "micro.fermentation"
+      ],
+      "hooks": {
+        "difficulty": {},
+        "modifiers": {},
+        "drives": {},
+        "perception": {
+          "sour_smell": "Spo>0.5"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "patho.spoilage.sour_stores",
+          "trigger": "Spo>0.5",
+          "cooldown": 2880,
+          "viewer": "The grain store smells of sour bread and rot; the winter stores are turning against them."
+        },
+        {
+          "type": "patho.spoilage.poison_meal",
+          "trigger": "Spo>0.8 eaten",
+          "cooldown": 4320,
+          "viewer": "The stew was fine yesterday. Now they retch by the firelight, and the leftovers are buried deep."
+        },
+        {
+          "type": "patho.spoilage.smokehouse",
+          "trigger": "first preservation technique",
+          "cooldown": 14400,
+          "viewer": "Thin blue smoke curls from a rack of fish; meat that lasts the winter changes everything."
+        }
+      ],
+      "links": [
+        "micro.fermentation",
+        "resource.forage_stock",
+        "physio.energy_balance",
+        "06-trade",
+        "03-craft"
+      ],
+      "micro_subsystems": [
+        "patho.mycotoxin",
+        "patho.curing_chemistry",
+        "patho.cold_storage"
+      ],
+      "era_scaled_params": [
+        "preservation"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.5
+        ],
+        "2": [
+          2.0
+        ],
+        "3": [
+          2.5
+        ],
+        "4": [
+          3.0
+        ]
+      },
+      "notes": "Spoilage bounds trade distance for perishables - salted goods travel, fresh goods don't.",
+      "params": {
+        "T_storage": 15.0,
+        "preservation": 0.2,
+        "drying": 0.0,
+        "salting": 0.0,
+        "smoking": 0.0,
+        "food_poisoning_risk": 0.3
+      },
+      "mutable": false
+    },
+    {
+      "id": "resource.water_sources",
+      "name": "Freshwater Source Levels",
+      "domain": "resource",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "Lvl",
+          "init": 0.7,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 per source"
+        }
+      ],
+      "tick_formula": "Lvl += (0.02*S + 0.01*P_int - 0.005*withdrawal*pop_density - seasonal_drawdown)*dt; Lvl = clamp(Lvl, 0, 1)",
+      "restore": "recharge from soil moisture and precipitation vs withdrawal; seasonal cycle",
+      "science": "Groundwater/surface recharge hydrology: recharge from infiltration, drawdown from abstraction, seasonal minima",
+      "inputs": [
+        "ecology.soil_moisture",
+        "climate.precipitation"
+      ],
+      "hooks": {
+        "difficulty": {
+          "far_water": "Lvl<0.3 => +0.3 (travel)",
+          "dry_well": "Lvl<0.05 => +0.6"
+        },
+        "modifiers": {},
+        "drives": {
+          "survival": "Lvl<0.15 => +0.2"
+        },
+        "perception": {
+          "spring_slows": "Lvl<0.3"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "resource.water.spring_slows",
+          "trigger": "Lvl<0.3",
+          "cooldown": 4320,
+          "viewer": "The spring slows to a thread; the women stand in line at dawn with empty jars."
+        },
+        {
+          "type": "resource.water.well_dry",
+          "trigger": "Lvl<0.05",
+          "cooldown": 7200,
+          "viewer": "The well gives up mud and then nothing. People speak quietly of leaving."
+        },
+        {
+          "type": "resource.water.oasis_reborn",
+          "trigger": "Lvl crosses 0.6 after rains",
+          "cooldown": 7200,
+          "viewer": "The spring returns with a rush, and the whole settlement drinks deep and laughs."
+        }
+      ],
+      "links": [
+        "ecology.soil_moisture",
+        "physio.hydration",
+        "patho.waterborne",
+        "06-conflict",
+        "climate.precipitation"
+      ],
+      "micro_subsystems": [
+        "resource.aquifer_depth",
+        "resource.rain_catchment",
+        "resource.cistern_tech"
+      ],
+      "era_scaled_params": [
+        "withdrawal"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.3
+        ],
+        "2": [
+          1.6
+        ],
+        "3": [
+          2.0
+        ],
+        "4": [
+          2.5
+        ]
+      },
+      "notes": "Water is the first resource that forces cooperation or war - scarcity + density = conflict ladder fuel.",
+      "params": {
+        "withdrawal": 0.005,
+        "pop_density": 0.5,
+        "seasonal_drawdown": 0.001
+      },
+      "mutable": true,
+      "delta_decay": 0.001,
+      "causal_agent_triggers": [
+        {
+          "action": "dig_well",
+          "var": "Lvl",
+          "delta": 0.01
+        },
+        {
+          "action": "overdraw",
+          "var": "Lvl",
+          "delta": -0.012
+        }
+      ]
+    },
+    {
+      "id": "resource.game_stock",
+      "name": "Game Animal Stock",
+      "domain": "resource",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "G",
+          "init": 0.7,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 rel K"
+        }
+      ],
+      "tick_formula": "G += (r_g*G*(1-G/K_g) + 0.02*migration_in - hunt_pressure - 0.1*predation)*dt; hunt_pressure = sum(hunt_actions)*0.01; G = clamp(G, 0.02, 1)",
+      "restore": "logistic regrowth + migration inflow vs hunting and predation outflows",
+      "science": "Harvestable wildlife stock: logistic productivity with sustainable-yield threshold; overharvest collapse; migration from adjacent regions",
+      "inputs": [
+        "ecology.grass_biomass",
+        "ecology.predator_prey"
+      ],
+      "hooks": {
+        "difficulty": {
+          "scarce_game": "G<0.25 => +0.4 (hunting)",
+          "plentiful": "G>0.6 => -0.2 (hunting)"
+        },
+        "modifiers": {
+          "easy_hunt": "G>0.7 => 1.10",
+          "empty_woods": "G<0.2 => 0.85"
+        },
+        "drives": {
+          "survival": "G<0.3 => +0.15"
+        },
+        "perception": {
+          "tracks": "G>0.5"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "resource.game.empty_forest",
+          "trigger": "G<0.15",
+          "cooldown": 7200,
+          "viewer": "The hunters return empty-handed day after day; the forest has been eaten hollow."
+        },
+        {
+          "type": "resource.game.migration_herd",
+          "trigger": "G spikes >0.15 from migration",
+          "cooldown": 7200,
+          "viewer": "A herd thunders through the valley - thousands of animals, gone by morning, but some were taken."
+        }
+      ],
+      "links": [
+        "ecology.predator_prey",
+        "ecology.grass_biomass",
+        "physio.energy_balance",
+        "06-trade",
+        "psych.morale"
+      ],
+      "micro_subsystems": [
+        "resource.sustainable_yield",
+        "resource.bucks_only_norm",
+        "resource.game_refugia"
+      ],
+      "era_scaled_params": [
+        "hunt_pressure"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.2
+        ],
+        "2": [
+          1.5
+        ],
+        "3": [
+          1.9
+        ],
+        "4": [
+          2.4
+        ]
+      },
+      "notes": "Sustainable-yield norm emerges when agents learn G collapses under pressure - an economic lesson with teeth.",
+      "params": {
+        "r_g": 0.01,
+        "K_g": 1.0,
+        "migration_in": 0.01,
+        "predation": 0.1,
+        "hunt_pressure": 0.0
+      },
+      "mutable": true,
+      "delta_decay": 0.0005,
+      "causal_agent_triggers": [
+        {
+          "action": "hunt",
+          "var": "G",
+          "delta": -0.02
+        },
+        {
+          "action": "cull_predators",
+          "var": "G",
+          "delta": 0.008
+        }
+      ]
+    },
+    {
+      "id": "resource.forage_stock",
+      "name": "Wild Forage Stock",
+      "domain": "resource",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "Fg",
+          "init": 0.5,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 seasonal"
+        }
+      ],
+      "tick_formula": "Fg = base*season_window(day)*(1 - gathered_share) - 0.01*overharvest_penalty; base -= 0.02*overharvest_years; base += 0.01*recovery",
+      "restore": "seasonal reset; base recovers if gathering stays under sustainable share",
+      "science": "Non-timber forest product ecology: seasonal phenology, sustainable harvest thresholds, overharvest depletion with slow recovery",
+      "inputs": [
+        "climate.temperature"
+      ],
+      "hooks": {
+        "difficulty": {
+          "thin_forage": "Fg<0.15 => +0.3 (gathering)"
+        },
+        "modifiers": {},
+        "drives": {
+          "survival": "Fg<0.2 => +0.1"
+        },
+        "perception": {
+          "ripe_berries": "Fg>0.7"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "resource.forage.berry_season",
+          "trigger": "Fg>0.7",
+          "cooldown": 2880,
+          "viewer": "The berry bushes bend low with fruit; hands and mouths turn purple by evening."
+        },
+        {
+          "type": "resource.forage.stripped_land",
+          "trigger": "Fg<0.1 for a season",
+          "cooldown": 10080,
+          "viewer": "They have picked the land bare; even the roots are gone. The forest gives nothing this year."
+        }
+      ],
+      "links": [
+        "physio.energy_balance",
+        "ecology.grass_biomass",
+        "03-actions",
+        "patho.spoilage",
+        "micro.weed_competition"
+      ],
+      "micro_subsystems": [
+        "resource.nut_sync",
+        "resource.mushroom_season",
+        "resource.medicinal_plants"
+      ],
+      "era_scaled_params": [
+        "base"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          0.9
+        ],
+        "2": [
+          0.8
+        ],
+        "3": [
+          0.7
+        ],
+        "4": [
+          0.6
+        ]
+      },
+      "notes": "Farming replaces forage as era advances - but famine years make forage the last resort.",
+      "params": {
+        "base": 0.5,
+        "season_window": 1.0,
+        "gathered_share": 0.3,
+        "overharvest_penalty": 1.0,
+        "overharvest_years": 0.0,
+        "recovery": 0.01
+      },
+      "mutable": true,
+      "delta_decay": 0.001
+    },
+    {
+      "id": "resource.wood_stock",
+      "name": "Wood / Fuelwood Stock",
+      "domain": "resource",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "Wd",
+          "init": 0.8,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 accessible"
+        }
+      ],
+      "tick_formula": "fuel_demand = 0.5 + 0.5*max(0, 5-T); Wd += 0.005*regrowth*(1-Wd) - harvest - fire_loss - 0.002*fuel_demand*pop; Wd = clamp(Wd, 0, 1)",
+      "restore": "regrowth term; demand falls when warm (fuel is seasonal)",
+      "science": "Sustained-yield forestry: growth vs harvest; fuelwood demand elasticity with temperature; deforestation when demand exceeds regrowth",
+      "inputs": [
+        "ecology.forest_stock",
+        "climate.temperature"
+      ],
+      "hooks": {
+        "difficulty": {
+          "far_wood": "Wd<0.2 => +0.35 (gathering)"
+        },
+        "modifiers": {},
+        "drives": {
+          "survival": "Wd<0.15 and T<0 => +0.25"
+        },
+        "perception": {
+          "bare_hills": "Wd<0.2"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "resource.wood.timber_line",
+          "trigger": "Wd<0.2",
+          "cooldown": 7200,
+          "viewer": "The near woods are gone; every bundle of sticks now costs a long, cold walk."
+        },
+        {
+          "type": "resource.wood.fuel_crisis",
+          "trigger": "Wd<0.1 and T<0",
+          "cooldown": 4320,
+          "viewer": "They burn the fence rails, then the broken cart, then the last dry plank. Winter is eating the village itself."
+        }
+      ],
+      "links": [
+        "ecology.forest_stock",
+        "physio.thermoregulation",
+        "03-craft",
+        "06-trade",
+        "disaster.fire_index"
+      ],
+      "micro_subsystems": [
+        "resource.coppicing",
+        "resource.charcoal_making",
+        "resource.peat_bogs"
+      ],
+      "era_scaled_params": [
+        "harvest"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.3
+        ],
+        "2": [
+          1.8
+        ],
+        "3": [
+          2.4
+        ],
+        "4": [
+          3.0
+        ]
+      },
+      "notes": "Smelting (era 2+) is a wood-devouring industry - industrial demand vs sustainable yield.",
+      "params": {
+        "regrowth": 0.005,
+        "harvest": 0.0,
+        "fire_loss": 0.0,
+        "fuel_demand": 0.5
+      },
+      "mutable": true,
+      "delta_decay": 0.0008,
+      "causal_agent_triggers": [
+        {
+          "action": "harvest_wood",
+          "var": "Wd",
+          "delta": -0.015
+        },
+        {
+          "action": "plant_trees",
+          "var": "Wd",
+          "delta": 0.004
+        }
+      ]
+    },
+    {
+      "id": "resource.mineral_surface",
+      "name": "Surface Minerals & Ores",
+      "domain": "resource",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "Flint",
+          "init": 0.8,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 deposit"
+        },
+        {
+          "name": "Ore",
+          "init": 0,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 era-gated"
+        }
+      ],
+      "tick_formula": "Flint -= 0.001*mining_rate; Ore = deposit_quality*era_gate(2); Ore -= 0.0005*smelting_rate",
+      "restore": "none - non-renewable by design; balance via deposit size caps and trade/conflict pressure (scarcity is the mechanic)",
+      "science": "Non-renewable resource depletion; ore grade distribution; era-gated metallurgy (03 tech eras); scarcity drives trade and conflict",
+      "inputs": [],
+      "hooks": {
+        "difficulty": {
+          "flint_poor": "Flint<0.2 => +0.3 (toolmaking)"
+        },
+        "modifiers": {
+          "good_stone": "Flint>0.6 => 1.05 (tool quality)"
+        },
+        "drives": {},
+        "perception": {
+          "outcrop": "Ore>0.3 visible"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "resource.mineral.flint_exhausted",
+          "trigger": "Flint<0.05",
+          "cooldown": 14400,
+          "viewer": "The last good flint is knapped away; the toolmakers argue over every shard."
+        },
+        {
+          "type": "resource.mineral.copper_strike",
+          "trigger": "era 2 and Ore>0.5 discovered",
+          "cooldown": 14400,
+          "viewer": "A strange green stone in the fire melts into something new - soft, shiny, and unlike anything they have."
+        },
+        {
+          "type": "resource.mineral.iron_find",
+          "trigger": "era 3 and Ore>0.6 discovered",
+          "cooldown": 14400,
+          "viewer": "Black rock that bleeds rust; the smiths speak of a metal that remembers its edge."
+        }
+      ],
+      "links": [
+        "03-discoveries",
+        "06-trade",
+        "06-conflict",
+        "02-stage2",
+        "resource.salt_access",
+        "resource.wood_stock",
+        "social.stratification"
+      ],
+      "micro_subsystems": [
+        "resource.vein_depth",
+        "resource.prospecting",
+        "resource.slag_reuse"
+      ],
+      "era_scaled_params": [
+        "deposit_quality"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.0
+        ],
+        "2": [
+          1.2
+        ],
+        "3": [
+          1.4
+        ],
+        "4": [
+          1.6
+        ]
+      },
+      "notes": "V3-audited: depletion is not agent-locking because trade and substitution (wood, bone, clay) remain available.",
+      "params": {
+        "deposit_quality": 1.0,
+        "mining_rate": 1.0,
+        "era_gate": 0.0,
+        "smelting_rate": 0.5
+      },
+      "mutable": true,
+      "delta_decay": 0.0
+    },
+    {
+      "id": "resource.salt_access",
+      "name": "Salt Access",
+      "domain": "resource",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "Salt",
+          "init": 0.5,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 availability"
+        }
+      ],
+      "tick_formula": "Salt = location_factor(coastal, brine, licks) * (1 - extraction_cost); deficiency = dietary_need - intake; if deficiency>0.3: fatigue_penalty += 0.1, disease_susc += 0.1",
+      "restore": "location-bound; deficiency drives trade demand (import replaces extraction)",
+      "science": "Sodium physiology: dietary salt requirement, deficiency syndromes (fatigue, susceptibility); salt as early preservative and trade good; geological availability",
+      "inputs": [],
+      "hooks": {
+        "difficulty": {
+          "salt_hunger": "deficiency>0.3 => +0.2"
+        },
+        "modifiers": {},
+        "drives": {},
+        "perception": {
+          "salt_craving": "deficiency>0.4"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "resource.salt.caravan",
+          "trigger": "trade route formed for salt",
+          "cooldown": 14400,
+          "viewer": "Strangers arrive with white crystals in leather bags; the whole village gathers to taste them."
+        },
+        {
+          "type": "resource.salt.craving_sickness",
+          "trigger": "deficiency>0.4 for 30 days",
+          "cooldown": 14400,
+          "viewer": "They grow weak and dizzy for no reason; the old ones say it is the salt-sickness, and nothing else helps."
+        }
+      ],
+      "links": [
+        "06-trade",
+        "physio.fatigue",
+        "patho.wound_infection",
+        "03-craft",
+        "06-conflict",
+        "patho.spoilage",
+        "social.gossip_flux"
+      ],
+      "micro_subsystems": [
+        "resource.brine_evaporation",
+        "resource.salt_mine",
+        "resource.trade_route_gravity"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "Salt is the natural first currency - durable, divisible, verifiable (06 §3).",
+      "params": {
+        "location_factor": "region function",
+        "coastal": 0.3,
+        "brine": 0.2,
+        "licks": 0.5,
+        "extraction_cost": 0.2,
+        "dietary_need": 0.3,
+        "intake": 0.2
+      },
+      "mutable": true,
+      "delta_decay": 0.0
+    },
+    {
+      "id": "social.gossip_flux",
+      "name": "Gossip / Information Flux",
+      "domain": "social",
+      "tier": 0,
+      "scope": "population",
+      "state": [
+        {
+          "name": "Gf",
+          "init": 0.4,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 diffusion rate"
+        }
+      ],
+      "tick_formula": "panic_mod = clamp(mean_fear + mean_stress - 0.6, 0, 0.8); Gf = base*0.5*density_factor*shared_language*(1 + 0.5*panic_mod) * (1 - distance_decay); rumor_distortion = base_distortion*(1 + panic_mod)",
+      "restore": "density and language drift slowly; panic multiplier decays with fear/stress",
+      "science": "Rumor propagation (Daley-Kendall style): diffusion rate from contact density, shared code, and arousal; distortion grows under panic",
+      "inputs": [
+        "psych.fear_state",
+        "psych.stress_load"
+      ],
+      "hooks": {
+        "difficulty": {},
+        "modifiers": {},
+        "drives": {},
+        "perception": {
+          "rumor_wave": "Gf>0.8"
+        },
+        "accumulators": {
+          "trust": "Gf high and truthful gossip => +0.001",
+          "chaos": "Gf high and distorted => +0.001"
+        }
+      },
+      "events": [
+        {
+          "type": "social.gossip.rumor_wave",
+          "trigger": "Gf>0.8",
+          "cooldown": 2880,
+          "viewer": "By nightfall everyone has heard the tale, each retelling a little stranger than the last."
+        },
+        {
+          "type": "social.gossip.silent_village",
+          "trigger": "Gf<0.2",
+          "cooldown": 7200,
+          "viewer": "Nobody talks to anybody anymore; the settlement has gone quiet as a grave."
+        }
+      ],
+      "links": [
+        "06-gossip",
+        "psych.fear_state",
+        "social.cohesion",
+        "04-communication",
+        "psych.morale"
+      ],
+      "micro_subsystems": [
+        "social.rumor_decay_curve",
+        "social.whisper_network",
+        "social.truth_market"
+      ],
+      "era_scaled_params": [
+        "base"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.3
+        ],
+        "2": [
+          1.6
+        ],
+        "3": [
+          1.9
+        ],
+        "4": [
+          2.2
+        ]
+      },
+      "notes": "Writing (era 2+) creates a low-distortion channel - the gossip graph gets a backbone.",
+      "params": {
+        "base": 0.35,
+        "density_factor": 1.0,
+        "shared_language": 1.0,
+        "distance_decay": 0.3,
+        "base_distortion": 0.05,
+        "mean_fear": 0.1,
+        "mean_stress": 0.1
+      },
+      "mutable": true,
+      "delta_decay": 0.002,
+      "causal_agent_triggers": [
+        {
+          "action": "spread_rumor",
+          "var": "Gf",
+          "delta": 0.03
+        }
+      ]
+    },
+    {
+      "id": "social.trust_decay",
+      "name": "Trust Dynamics",
+      "domain": "social",
+      "tier": 0,
+      "scope": "agent",
+      "state": [
+        {
+          "name": "Tv",
+          "init": 0.3,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 per dyad"
+        }
+      ],
+      "tick_formula": "Tv += kept_promise*0.1 + fair_trade*0.05 - betrayal*0.4 - 0.001*Tv; hearsay_update = gossip_weight*reported_trust*source_trust; Tv = clamp(Tv, 0, 1)",
+      "restore": "slow decay floor; repair via kept promises",
+      "science": "Trust and forgiveness dynamics: asymmetric update (betrayal hurts more than praise helps, ~4:1), hearsay-mediated updates with source weighting",
+      "inputs": [
+        "social.gossip_flux"
+      ],
+      "hooks": {
+        "difficulty": {
+          "mistrusted": "Tv<0.2 => +0.25 (trade/social)"
+        },
+        "modifiers": {
+          "trusted": "Tv>0.7 => 1.08 (trade/cooperation)"
+        },
+        "drives": {
+          "social": "Tv<0.3 => +0.1"
+        },
+        "perception": {
+          "cold_shoulder": "Tv<0.15"
+        },
+        "accumulators": {
+          "trust": "mean Tv>0.6 => +0.002"
+        }
+      },
+      "events": [
+        {
+          "type": "social.trust.broken_oath",
+          "trigger": "betrayal witnessed",
+          "cooldown": 2880,
+          "viewer": "The promise broke in front of everyone; the words 'never again' pass from mouth to mouth."
+        },
+        {
+          "type": "social.trust.feud_seed",
+          "trigger": "Tv<0.1 between agents",
+          "cooldown": 4320,
+          "viewer": "They no longer speak directly; everything passes through a third person, growing colder each time."
+        }
+      ],
+      "links": [
+        "06-reputation",
+        "social.cohesion",
+        "06-trade",
+        "psych.stress_load",
+        "social.tension",
+        "social.gossip_flux"
+      ],
+      "micro_subsystems": [
+        "social.forgiveness_curve",
+        "social.reputation_capital",
+        "social.third_party_guarantee"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "Trust is per-dyad and private - the world has no global scoreboard (06 §2).",
+      "params": {
+        "gossip_weight": 0.3,
+        "reported_trust": 0.5,
+        "source_trust": 0.5
+      },
+      "mutable": true,
+      "delta_decay": 0.001
+    },
+    {
+      "id": "social.cohesion",
+      "name": "Group Cohesion",
+      "domain": "social",
+      "tier": 0,
+      "scope": "population",
+      "state": [
+        {
+          "name": "C",
+          "init": 0.5,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1"
+        }
+      ],
+      "tick_formula": "C += shared_meal*0.02 + ritual*0.05 + shared_threat*0.03 - inequality*0.04 - conflict_events*0.05 - 0.001*drift; C = clamp(C, 0.05, 1)",
+      "restore": "drift floor; bonding events rebuild",
+      "science": "Group cohesion research: bonding rituals, shared threat, and commensality build in-group solidarity; inequality and conflict erode it; collective action efficiency scales with cohesion",
+      "inputs": [
+        "social.stratification",
+        "social.tension",
+        "psych.morale"
+      ],
+      "hooks": {
+        "difficulty": {},
+        "modifiers": {
+          "helping_hands": "C>0.6 => 1.10 (cooperative)",
+          "fractious": "C<0.25 => 0.90 (cooperative)"
+        },
+        "drives": {
+          "social": "C<0.3 => +0.1"
+        },
+        "perception": {
+          "festival_air": "C>0.7"
+        },
+        "accumulators": {
+          "progress": "C>0.65 => +0.001"
+        }
+      },
+      "events": [
+        {
+          "type": "social.cohesion.festival",
+          "trigger": "C>0.7",
+          "cooldown": 7200,
+          "viewer": "Someone drags out the drum; by dusk the whole settlement eats together, and the day's grudges sit unspoken."
+        },
+        {
+          "type": "social.cohesion.schism",
+          "trigger": "C<0.3",
+          "cooldown": 7200,
+          "viewer": "The settlement splits into two camps that build two fires. Nothing is said aloud; everything is understood."
+        }
+      ],
+      "links": [
+        "02-stage3",
+        "social.stratification",
+        "social.tension",
+        "psych.morale",
+        "06-norms"
+      ],
+      "micro_subsystems": [
+        "social.ritual_calendar",
+        "social.commensality",
+        "social.scapegoat_mechanism"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "Cohesion is the multiplier behind everything cooperative - and its erosion precedes every schism.",
+      "params": {
+        "shared_meal": 0.0,
+        "ritual": 0.0,
+        "shared_threat": 0.0,
+        "inequality": 0.2,
+        "conflict_events": 0.0,
+        "drift": 0.001
+      },
+      "mutable": true,
+      "delta_decay": 0.001,
+      "causal_agent_triggers": [
+        {
+          "action": "feast",
+          "var": "C",
+          "delta": 0.02
+        },
+        {
+          "action": "insult",
+          "var": "C",
+          "delta": -0.015
+        }
+      ]
+    },
+    {
+      "id": "social.stratification",
+      "name": "Social Stratification",
+      "domain": "social",
+      "tier": 0,
+      "scope": "population",
+      "state": [
+        {
+          "name": "Gini",
+          "init": 0.2,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 inequality"
+        }
+      ],
+      "tick_formula": "leveling_events = famine + revolution + communal_norm; Gini += (0.001*wealth_concentration + 0.002*inheritance_strength - 0.003*leveling_events)*dt; Gini = clamp(Gini, 0.05, 0.95)",
+      "restore": "leveling events (famine, revolt, redistribution) rebalance; inheritance and surplus concentration raise",
+      "science": "Inequality economics: wealth concentration via inheritance and surplus capture; leveling mechanisms (catastrophe, revolution, communal norms); Gini-style index",
+      "inputs": [
+        "psych.morale",
+        "social.tension"
+      ],
+      "hooks": {
+        "difficulty": {
+          "elite_contempt": "Gini>0.5 => +0.2 (lower-status)"
+        },
+        "modifiers": {
+          "patronage": "Gini>0.5 => 1.10 (elite)",
+          "resentment": "Gini>0.6 => 0.90 (labor)"
+        },
+        "drives": {
+          "social": "Gini>0.5 => +0.15 (status seeking)"
+        },
+        "perception": {
+          "granary_elite": "Gini>0.5"
+        },
+        "accumulators": {
+          "chaos": "Gini>0.6 => +0.001/tick"
+        }
+      },
+      "events": [
+        {
+          "type": "social.stratification.granary_elite",
+          "trigger": "Gini>0.5",
+          "cooldown": 7200,
+          "viewer": "One family's granary stands full while the fields go fallow; the hungry watch the full storehouse from the shade."
+        },
+        {
+          "type": "social.stratification.leveling_famine",
+          "trigger": "Gini drop >0.15 in one season",
+          "cooldown": 14400,
+          "viewer": "The famine took the rich and poor alike, and what remains is leveled: nobody glories in a full belly here."
+        },
+        {
+          "type": "social.stratification.redistribution_law",
+          "trigger": "era>=2 and Gini>0.6 and governance exists",
+          "cooldown": 14400,
+          "viewer": "The council declares the surplus belongs to the village, not the family. The granary key changes hands."
+        }
+      ],
+      "links": [
+        "social.cohesion",
+        "social.tension",
+        "psych.stress_load",
+        "06-governance",
+        "psych.morale"
+      ],
+      "micro_subsystems": [
+        "social.elite_capture",
+        "social.kinship_networks",
+        "social.leveling_mechanisms"
+      ],
+      "era_scaled_params": [
+        "inheritance_strength"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.25
+        ],
+        "2": [
+          1.5
+        ],
+        "3": [
+          1.75
+        ],
+        "4": [
+          2.0
+        ]
+      },
+      "notes": "Institutions (era 2+) can either entrench or level stratification - governance is the lever.",
+      "params": {
+        "wealth_concentration": 0.5,
+        "inheritance_strength": 0.4,
+        "leveling_events": 0.0
+      },
+      "mutable": true,
+      "delta_decay": 0.001,
+      "causal_agent_triggers": [
+        {
+          "action": "hoard_grain",
+          "var": "Gini",
+          "delta": 0.006
+        },
+        {
+          "action": "share_grain",
+          "var": "Gini",
+          "delta": -0.005
+        }
+      ]
+    },
+    {
+      "id": "social.tension",
+      "name": "Conflict Tension",
+      "domain": "social",
+      "tier": 0,
+      "scope": "population",
+      "state": [
+        {
+          "name": "Tn",
+          "init": 0.1,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 per group"
+        }
+      ],
+      "tick_formula": "grievance = clamp(0.5*Gini + 0.5*resource_stress, 0, 1); Tn += (0.02*grievance + 0.01*scarcity_pressure + 0.05*insult_events - 0.03*de_escalation - 0.01*treaty)*dt; if Tn>0.7: conflict_ladder_roll(06)",
+      "restore": "de-escalation actions, treaties, shared threats; grievance decays when conditions ease",
+      "science": "Grievance-based conflict models: tension from inequality + scarcity + insults; de-escalation from treaties and shared threats; threshold-triggered escalation (06 conflict ladder)",
+      "inputs": [
+        "social.stratification",
+        "social.cohesion",
+        "resource.water_sources"
+      ],
+      "hooks": {
+        "difficulty": {
+          "hostile": "Tn>0.5 => +0.3 (social)"
+        },
+        "modifiers": {
+          "brink": "Tn>0.7 => 0.85 (negotiation)"
+        },
+        "drives": {
+          "survival": "Tn>0.6 => +0.1"
+        },
+        "perception": {
+          "heated_words": "Tn>0.4"
+        },
+        "accumulators": {
+          "chaos": "Tn>0.6 => +0.002/tick"
+        }
+      },
+      "events": [
+        {
+          "type": "social.tension.heated_words",
+          "trigger": "Tn>0.4",
+          "cooldown": 2880,
+          "viewer": "Voices rise over the water rights; old insults surface like drowned things."
+        },
+        {
+          "type": "social.tension.duel_challenge",
+          "trigger": "Tn>0.7",
+          "cooldown": 4320,
+          "viewer": "A knife is drawn and thrown point-first into the earth between them. The circle of watchers goes silent."
+        },
+        {
+          "type": "social.tension.war_drums",
+          "trigger": "Tn>0.85 and group conflict",
+          "cooldown": 10080,
+          "viewer": "Warriors paint their faces and the drums begin - the dispute has become a cause."
+        }
+      ],
+      "links": [
+        "06-conflict",
+        "social.stratification",
+        "social.cohesion",
+        "psych.fear_state",
+        "resource.water_sources"
+      ],
+      "micro_subsystems": [
+        "social.grievance_memory",
+        "social.revenge_cycle",
+        "social.peace_broker"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "Tension is the pressure gauge for the conflict ladder (06 §5) - escalation is always agent-chosen, never scripted.",
+      "params": {
+        "scarcity_pressure": 0.2,
+        "insult_events": 0.0,
+        "de_escalation": 0.0,
+        "treaty": 0.0,
+        "resource_stress": 0.3
+      },
+      "mutable": true,
+      "delta_decay": 0.001,
+      "causal_agent_triggers": [
+        {
+          "action": "insult",
+          "var": "Tn",
+          "delta": 0.04
+        },
+        {
+          "action": "negotiate",
+          "var": "Tn",
+          "delta": -0.03
+        }
+      ]
+    },
+    {
+      "id": "social.meme_weight",
+      "name": "Cultural Meme / Tradition Weight",
+      "domain": "social",
+      "tier": 0,
+      "scope": "population",
+      "state": [
+        {
+          "name": "M",
+          "init": 0.3,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 per belief"
+        }
+      ],
+      "tick_formula": "M += 0.01*telling_count*(1-M) - 0.05*refutation - 0.002*drift; if M>0.6 and origin_story: myth_weight += 0.01",
+      "restore": "drift + refutation erode; telling-count saturates at 1 (logistic adoption)",
+      "science": "Cultural evolution / memetics: adoption proportional to retelling frequency with saturation; refutation and drift as selection pressures; origin myths accumulate ritual weight",
+      "inputs": [
+        "social.gossip_flux",
+        "psych.grief_trauma"
+      ],
+      "hooks": {
+        "difficulty": {},
+        "modifiers": {
+          "tradition_boost": "M>0.6 => 1.05 (ritual actions)"
+        },
+        "drives": {
+          "social": "M>0.6 and community => +0.05"
+        },
+        "perception": {
+          "storytelling": "M>0.5"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "social.meme.origin_myth",
+          "trigger": "M>0.6 on a creation story",
+          "cooldown": 14400,
+          "viewer": "The tale of the fire-from-the-sky-beast is told at every hearth now; children know it before they know their own names."
+        },
+        {
+          "type": "social.meme.taboo_formed",
+          "trigger": "taboo accumulator + M crossing",
+          "cooldown": 14400,
+          "viewer": "Nobody can say when it started, but nobody eats from the east bank anymore. To ask why is to be answered with silence."
+        },
+        {
+          "type": "social.meme.heresy",
+          "trigger": "M drops fast on refuted belief",
+          "cooldown": 14400,
+          "viewer": "The traveler proves the old story wrong in front of everyone. The elders' faces close like doors."
+        }
+      ],
+      "links": [
+        "06-culture",
+        "social.cohesion",
+        "psych.grief_trauma",
+        "04-lineage",
+        "03-knowledge"
+      ],
+      "micro_subsystems": [
+        "social.ritual_weight",
+        "social.taboo_formation",
+        "social.heresy_mechanism"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "Writing (era 2+) freezes memes at lower distortion - canon vs living tradition.",
+      "params": {
+        "telling_count": 0.0,
+        "refutation": 0.0,
+        "drift": 0.002,
+        "content_distortion": 0.05,
+        "origin_story": 0.0,
+        "myth_weight": 0.01
+      },
+      "mutable": true,
+      "delta_decay": 0.0005
+    },
+    {
+      "id": "psych.stress_load",
+      "name": "Allostatic Stress Load",
+      "domain": "psych",
+      "tier": 0,
+      "scope": "agent",
+      "state": [
+        {
+          "name": "Sl",
+          "init": 0.1,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1"
+        }
+      ],
+      "tick_formula": "Sl += (0.05*danger + 0.03*hunger + 0.03*crowding + 0.04*loss + 0.02*noise - 0.04*rest - 0.03*safety - 0.02*social_support)*dt; if Sl>0.7: capability_discount += 0.15, immune_penalty += 0.1; Sl = clamp(Sl, 0, 1)",
+      "restore": "rest, safety, and social support recovery terms",
+      "science": "Allostatic load (McEwen): chronic stress accumulation from stressors, recovery via rest/support; chronic load degrades cognition and immunity",
+      "inputs": [
+        "psych.fear_state",
+        "physio.energy_balance",
+        "social.cohesion"
+      ],
+      "hooks": {
+        "difficulty": {
+          "stressed": "Sl>0.6 => +0.3",
+          "overloaded": "Sl>0.8 => +0.5"
+        },
+        "modifiers": {
+          "rattled": "Sl>0.7 => 0.88"
+        },
+        "drives": {
+          "survival": "Sl>0.7 => +0.15"
+        },
+        "perception": {
+          "tight_chest": "Sl>0.6"
+        },
+        "accumulators": {
+          "chaos": "Sl mean>0.6 => +0.001/tick"
+        }
+      },
+      "events": [
+        {
+          "type": "psych.stress.snapped",
+          "trigger": "Sl>0.9",
+          "cooldown": 2880,
+          "viewer": "They scream at nothing, smash the pot they were carrying, and walk into the woods alone."
+        },
+        {
+          "type": "psych.stress.village_anxiety",
+          "trigger": "population mean Sl>0.6",
+          "cooldown": 7200,
+          "viewer": "The whole settlement is on edge; a dropped stick makes three people jump."
+        }
+      ],
+      "links": [
+        "02-stage2",
+        "psych.fear_state",
+        "social.cohesion",
+        "patho.wound_infection",
+        "physio.sleep_quality"
+      ],
+      "micro_subsystems": [
+        "psych.chronic_stress_adaptation",
+        "psych.social_buffering",
+        "psych.burnout"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "Chronic stress is the hidden tax on capability - the psychological channel for systemic pressure.",
+      "params": {
+        "danger": 0.0,
+        "hunger": 0.3,
+        "crowding": 0.2,
+        "loss": 0.0,
+        "noise": 0.1,
+        "rest": 0.3,
+        "safety": 0.3,
+        "social_support": 0.2
+      },
+      "mutable": true,
+      "delta_decay": 0.01
+    },
+    {
+      "id": "psych.fear_state",
+      "name": "Fear State",
+      "domain": "psych",
+      "tier": 0,
+      "scope": "agent",
+      "state": [
+        {
+          "name": "Fr",
+          "init": 0.1,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 acute"
+        }
+      ],
+      "tick_formula": "panic = mean(Fr)>0.7; Fr += 0.3*threat_events + 0.05*rumor_fear - 0.02*Fr - 0.05*safety_bonus; if panic: stampede_risk += 0.01; Fr = clamp(Fr, 0, 1)",
+      "restore": "exponential decay toward 0; safety bonus accelerates recovery - mean-reverting",
+      "science": "Threat response / fear conditioning: acute fear from threat events, decay over time, social contagion of fear (panic), risk-aversion modulation",
+      "inputs": [
+        "ecology.predator_prey",
+        "disaster.seismicity"
+      ],
+      "hooks": {
+        "difficulty": {
+          "afraid": "Fr>0.6 => +0.3 (risky actions)"
+        },
+        "modifiers": {
+          "courage": "Fr<0.2 => 1.05 (combat)",
+          "terrified": "Fr>0.8 => 0.80 (all)"
+        },
+        "drives": {
+          "survival": "Fr>0.5 => +0.3",
+          "exploration": "Fr>0.5 => -0.2"
+        },
+        "perception": {
+          "hair_rising": "Fr>0.5"
+        },
+        "accumulators": {
+          "chaos": "panic => +0.002/tick"
+        }
+      },
+      "events": [
+        {
+          "type": "psych.fear.panic",
+          "trigger": "population mean Fr>0.7",
+          "cooldown": 4320,
+          "viewer": "The first scream is enough - the camp scatters like a startled flock, elders and children left behind in the rush."
+        },
+        {
+          "type": "psych.fear.courage",
+          "trigger": "Fr<0.2 after danger passed",
+          "cooldown": 2880,
+          "viewer": "They walk back into the scarred clearing, hands steady now, and begin to rebuild."
+        }
+      ],
+      "links": [
+        "02-stage3",
+        "04-drives",
+        "social.gossip_flux",
+        "disaster.seismicity",
+        "psych.stress_load"
+      ],
+      "micro_subsystems": [
+        "psych.fear_conditioning",
+        "psych.contagion_threshold",
+        "psych.heroism"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "Fear is the risk dial: it bends behavior without ever touching outcome odds (ground rule 1).",
+      "params": {
+        "threat_events": 0.0,
+        "rumor_fear": 0.05,
+        "safety_bonus": 0.3
+      },
+      "mutable": true,
+      "delta_decay": 0.01
+    },
+    {
+      "id": "psych.morale",
+      "name": "Collective Morale / Hope",
+      "domain": "psych",
+      "tier": 0,
+      "scope": "population",
+      "state": [
+        {
+          "name": "Mo",
+          "init": 0.5,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1"
+        }
+      ],
+      "tick_formula": "Mo += 0.05*wins + 0.02*security - 0.08*losses - 0.03*scarcity - 0.04*grief - 0.005*drift; if Mo<0.25: migration_talk += 0.01; Mo = clamp(Mo, 0.05, 1)",
+      "restore": "success and security rebuild; drift prevents sticky extremes",
+      "science": "Group morale research: outcome framing (losses loom larger), resource security, leadership success; low morale predicts exit/migration decisions",
+      "inputs": [
+        "resource.game_stock",
+        "social.cohesion",
+        "psych.grief_trauma"
+      ],
+      "hooks": {
+        "difficulty": {},
+        "modifiers": {
+          "hopeful": "Mo>0.65 => 1.06 (work)",
+          "despondent": "Mo<0.3 => 0.90 (work)"
+        },
+        "drives": {
+          "exploration": "Mo<0.25 => +0.15 (flee)",
+          "legacy": "Mo>0.6 => +0.1"
+        },
+        "perception": {
+          "feast_joy": "Mo>0.7"
+        },
+        "accumulators": {
+          "progress": "Mo>0.65 => +0.001"
+        }
+      },
+      "events": [
+        {
+          "type": "psych.morale.feast_joy",
+          "trigger": "Mo>0.7",
+          "cooldown": 7200,
+          "viewer": "Laughter returns to the settlement; even the work songs have their old swing back."
+        },
+        {
+          "type": "psych.morale.exodus_talk",
+          "trigger": "Mo<0.25",
+          "cooldown": 7200,
+          "viewer": "At the evening fire, someone says 'there must be a better valley' - and half the camp is listening."
+        },
+        {
+          "type": "psych.morale.hero_welcome",
+          "trigger": "single act spikes Mo>0.15",
+          "cooldown": 7200,
+          "viewer": "The one who saved the stores is carried around the fire on shoulders; for one night, the settlement believes again."
+        }
+      ],
+      "links": [
+        "02-stage3",
+        "physio.energy_balance",
+        "social.cohesion",
+        "psych.grief_trauma",
+        "06-governance"
+      ],
+      "micro_subsystems": [
+        "psych.leadership_effect",
+        "psych.collective_efficacy",
+        "psych.hope_cycles"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "Morale is the work-efficiency multiplier and the migration trigger - the mood of the whole.",
+      "params": {
+        "wins": 0.0,
+        "security": 0.5,
+        "losses": 0.0,
+        "scarcity": 0.2,
+        "grief": 0.1,
+        "drift": 0.005
+      },
+      "mutable": true,
+      "delta_decay": 0.001,
+      "causal_agent_triggers": [
+        {
+          "action": "feast",
+          "var": "Mo",
+          "delta": 0.02
+        },
+        {
+          "action": "disaster_struck",
+          "var": "Mo",
+          "delta": -0.04
+        }
+      ]
+    },
+    {
+      "id": "psych.loneliness",
+      "name": "Loneliness / Social Need",
+      "domain": "psych",
+      "tier": 0,
+      "scope": "agent",
+      "state": [
+        {
+          "name": "Ln",
+          "init": 0.2,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 deficit"
+        }
+      ],
+      "tick_formula": "contact = contact_rate; Ln += 0.02*social_need - 0.05*contact - 0.01*co_presence; if Ln>0.6: social_drive += 0.2; capability_discount += 0.05; if Ln>0.9: withdrawal_risk += 0.01",
+      "restore": "social contact and co-presence discharge the deficit",
+      "science": "Social isolation epidemiology: loneliness as physiological stressor, health and cognitive consequences, social drive as regulatory mechanism",
+      "inputs": [
+        "social.gossip_flux"
+      ],
+      "hooks": {
+        "difficulty": {
+          "isolated": "Ln>0.6 => +0.2"
+        },
+        "modifiers": {
+          "withdrawn": "Ln>0.8 => 0.88"
+        },
+        "drives": {
+          "social": "Ln>0.5 => +0.25"
+        },
+        "perception": {
+          "empty_camp": "Ln>0.7"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "psych.loneliness.hermit",
+          "trigger": "Ln>0.8",
+          "cooldown": 4320,
+          "viewer": "They take their bowl and sit apart from the fire, facing the dark; the space around them stays empty."
+        },
+        {
+          "type": "psych.loneliness.found_friend",
+          "trigger": "Ln drops below 0.2 after a bond",
+          "cooldown": 4320,
+          "viewer": "Two people who ate alone now eat together; the settlement notices without saying anything."
+        }
+      ],
+      "links": [
+        "04-drives",
+        "social.gossip_flux",
+        "psych.stress_load",
+        "06-reputation",
+        "physio.sleep_quality",
+        "social.cohesion"
+      ],
+      "micro_subsystems": [
+        "psych.attachment_style",
+        "psych.social_rank_seeking",
+        "psych.elder_isolation"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "Loneliness is the social drive's pressure gauge - it manufactures contact-seeking behavior.",
+      "params": {
+        "social_need": 1.0,
+        "contact": 0.1,
+        "co_presence": 0.2
+      },
+      "mutable": true,
+      "delta_decay": 0.01
+    },
+    {
+      "id": "psych.grief_trauma",
+      "name": "Grief & Generational Trauma",
+      "domain": "psych",
+      "tier": 0,
+      "scope": "agent",
+      "state": [
+        {
+          "name": "Gr",
+          "init": 0,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1"
+        },
+        {
+          "name": "Inherit",
+          "init": 0,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 lineage fraction"
+        }
+      ],
+      "tick_formula": "Gr += 0.2*loss_events - 0.1*ritual - 0.002*time; Inherit = 0.3*parent_Gr; risk_mod = 1 if Gr>0.7 else 0",
+      "restore": "ritual (memorial, funeral) and time; inheritance decays across generations",
+      "science": "Trauma transmission studies: loss precipitates grief; rituals as collective processing; intergenerational transmission with attenuation; risk-behavior modulation",
+      "inputs": [
+        "patho.wound_infection"
+      ],
+      "hooks": {
+        "difficulty": {
+          "grieving": "Gr>0.6 => +0.25"
+        },
+        "modifiers": {
+          "numb": "Gr>0.8 => 0.85"
+        },
+        "drives": {
+          "legacy": "Gr>0.5 => +0.2"
+        },
+        "perception": {
+          "silent_grief": "Gr>0.6"
+        },
+        "accumulators": {
+          "cruelty": "Gr>0.7 and loss => +0.02"
+        }
+      },
+      "events": [
+        {
+          "type": "psych.grief.funeral_rite",
+          "trigger": "first funeral ritual",
+          "cooldown": 14400,
+          "viewer": "They carry the body to the high ground and speak over it; the words become a rite others will repeat."
+        },
+        {
+          "type": "psych.grief.rage_cycle",
+          "trigger": "Gr>0.7 and new loss",
+          "cooldown": 7200,
+          "viewer": "Grief curdles into rage; they lash out at the nearest cause, and the cause may be innocent."
+        },
+        {
+          "type": "psych.grief.scar_story",
+          "trigger": "Inherit>0.3 to a child",
+          "cooldown": 14400,
+          "viewer": "The child asks about the old scars; the parent tells the story of the flood, and something of the fear passes into the child's eyes."
+        }
+      ],
+      "links": [
+        "04-lineage",
+        "social.meme_weight",
+        "psych.stress_load",
+        "06-culture",
+        "psych.fear_state"
+      ],
+      "micro_subsystems": [
+        "psych.memorial_rituals",
+        "psych.revenge_motivation",
+        "psych.resilience_factors"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "Grief is how the sim passes history through bodies - trauma becomes culture (memorials, taboos, feuds).",
+      "params": {
+        "loss_events": 0.0,
+        "ritual": 0.0,
+        "time": 1.0,
+        "parent_Gr": 0.0
+      },
+      "mutable": true,
+      "delta_decay": 0.002
+    },
+    {
+      "id": "psych.curiosity",
+      "name": "Curiosity / Novelty Pressure",
+      "domain": "psych",
+      "tier": 0,
+      "scope": "agent",
+      "state": [
+        {
+          "name": "Cu",
+          "init": 0.4,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 pressure"
+        }
+      ],
+      "tick_formula": "Cu += 0.01 - 0.1*discovery_satiation - 0.02*boredom_floor; if Cu>0.6: experiment_drive += 0.2; if Cu<0.1: creativity_dip",
+      "restore": "discovery and exploration discharge; time rebuilds; boredom floor prevents permanent satiation",
+      "science": "Optimal arousal theory: novelty-seeking as drive; exploration/experiment frequency scales with novelty pressure; satiation after discovery",
+      "inputs": [
+        "03-experiment"
+      ],
+      "hooks": {
+        "difficulty": {},
+        "modifiers": {
+          "inspired": "Cu>0.6 => 1.08 (experiment)",
+          "jaded": "Cu<0.1 => 0.92 (experiment)"
+        },
+        "drives": {
+          "curiosity": "Cu>0.5 => +0.3"
+        },
+        "perception": {
+          "restless_hands": "Cu>0.7"
+        },
+        "accumulators": {
+          "progress": "discovery => +0.005"
+        }
+      },
+      "events": [
+        {
+          "type": "psych.curiosity.tinker_fever",
+          "trigger": "Cu>0.7",
+          "cooldown": 2880,
+          "viewer": "They cannot leave the strange stone alone; they strike it, heat it, wet it, talk to it - something will give."
+        },
+        {
+          "type": "psych.curiosity.blank_stare",
+          "trigger": "Cu<0.05",
+          "cooldown": 4320,
+          "viewer": "Nothing interests them; the world has gone grey and familiar, and they sit and watch the fire burn."
+        }
+      ],
+      "links": [
+        "03-experiment",
+        "04-drives",
+        "03-knowledge",
+        "social.meme_weight",
+        "02-stage2",
+        "physio.sleep_quality"
+      ],
+      "micro_subsystems": [
+        "psych.insight_incubation",
+        "psych.play_behavior",
+        "psych.flow_state"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "Curiosity is the discovery engine's fuel gauge - it feeds 03 experiment() frequency and the insight stat.",
+      "params": {
+        "discovery_satiation": 0.5,
+        "boredom_floor": 0.02
+      },
+      "mutable": true,
+      "delta_decay": 0.01
+    },
+    {
+      "id": "disaster.fire_index",
+      "name": "Fire Weather Index",
+      "domain": "disaster",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "Fi",
+          "init": 0.2,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 risk"
+        }
+      ],
+      "tick_formula": "fuel_dry = 1 - S; Fi = clamp(0.35*f(T,25,45) + 0.3*(1-H) + 0.25*(W/15) + 0.3*fuel_dry*(0.5*B+0.5*F)*fuel_era - 0.4*P_int, 0, 1); if Fi>0.7 and lightning: ignition; spread_rate = 0.2*Fi*W",
+      "restore": "rain (P_int) and soil moisture reset Fi; fuel consumption bounds fire duration",
+      "science": "Canadian Fire Weather Index structure: temperature, humidity, wind, fuel moisture (antecedent dryness); ignition by dry lightning; spread rate by wind",
+      "inputs": [
+        "climate.temperature",
+        "climate.humidity",
+        "climate.wind",
+        "ecology.soil_moisture",
+        "ecology.grass_biomass",
+        "ecology.forest_stock",
+        "climate.precipitation"
+      ],
+      "hooks": {
+        "difficulty": {
+          "smoke": "Fi>0.5 => +0.25 (perception/breathing)"
+        },
+        "modifiers": {
+          "ember_rain": "Fi>0.8 => 0.85 (outdoor)"
+        },
+        "drives": {
+          "survival": "Fi>0.7 => +0.2"
+        },
+        "perception": {
+          "smoke_horizon": "Fi>0.6"
+        },
+        "accumulators": {
+          "chaos": "fire event => +0.02"
+        }
+      },
+      "events": [
+        {
+          "type": "disaster.fire.smoke_horizon",
+          "trigger": "Fi>0.6",
+          "cooldown": 2880,
+          "viewer": "A grey plume rises beyond the ridge; the wind is toward the village, and the air tastes of ash already."
+        },
+        {
+          "type": "disaster.fire.firestorm",
+          "trigger": "Fi>0.9 and W>10",
+          "cooldown": 14400,
+          "viewer": "The fire makes its own weather - a tower of flame and smoke that roars and reaches for the sky."
+        },
+        {
+          "type": "disaster.fire.burned_land",
+          "trigger": "post-fire, fertility spike",
+          "cooldown": 14400,
+          "viewer": "Where the fire scoured the ground, a shocking green rises from the ash by the second moon."
+        }
+      ],
+      "links": [
+        "climate.temperature",
+        "climate.humidity",
+        "climate.wind",
+        "ecology.soil_moisture",
+        "resource.wood_stock",
+        "ecology.grass_biomass"
+      ],
+      "micro_subsystems": [
+        "disaster.fuel_ladder",
+        "disaster.ember_spotting",
+        "disaster.prescribed_burn"
+      ],
+      "era_scaled_params": [
+        "fuel_era"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.1
+        ],
+        "2": [
+          1.2
+        ],
+        "3": [
+          1.3
+        ],
+        "4": [
+          1.4
+        ]
+      },
+      "notes": "Agriculture (stubble, era 1+) raises fuel load - fire risk is a civilization-shaped hazard.",
+      "params": {
+        "lightning": 0.0,
+        "fuel_era": 1.0
+      },
+      "mutable": true,
+      "delta_decay": 0.005,
+      "causal_agent_triggers": [
+        {
+          "action": "controlled_burn",
+          "var": "Fi",
+          "delta": -0.05
+        }
+      ]
+    },
+    {
+      "id": "disaster.flood_index",
+      "name": "Flood Risk / Basin Stage",
+      "domain": "disaster",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "Fl",
+          "init": 0.3,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 basin stage"
+        }
+      ],
+      "tick_formula": "Fl += (0.1*P_int + 0.2*snowmelt + max(0, S-0.9)*0.3 - 0.05*drainage)*dt; if Fl>0.8: flood_event; depth = Fl*max_depth; Fl = clamp(Fl, 0, 1)",
+      "restore": "drainage and basin outflow; event discharges stage",
+      "science": "Hydrological flood forecasting: basin saturation (antecedent moisture) + rainfall intensity + snowmelt vs drainage capacity; stage-discharge relationship",
+      "inputs": [
+        "climate.precipitation",
+        "ecology.soil_moisture"
+      ],
+      "hooks": {
+        "difficulty": {
+          "rising_water": "Fl>0.6 => +0.35 (movement)"
+        },
+        "modifiers": {
+          "flood_slow": "Fl>0.7 => 0.85"
+        },
+        "drives": {
+          "survival": "Fl>0.7 => +0.25"
+        },
+        "perception": {
+          "river_rises": "Fl>0.6"
+        },
+        "accumulators": {
+          "chaos": "flood event => +0.02"
+        }
+      },
+      "events": [
+        {
+          "type": "disaster.flood.river_rises",
+          "trigger": "Fl>0.6",
+          "cooldown": 2880,
+          "viewer": "The river climbs its banks hour by hour, swallowing the fishing stakes; the children are called in from the water."
+        },
+        {
+          "type": "disaster.flood.flash_flood",
+          "trigger": "Fl>0.85",
+          "cooldown": 7200,
+          "viewer": "A wall of brown water comes down the valley, fast as a running beast; those who can, run for the high ground."
+        },
+        {
+          "type": "disaster.flood.green_aftermath",
+          "trigger": "flood recession",
+          "cooldown": 14400,
+          "viewer": "The water leaves behind a skin of fresh silt - terrible and fertile in equal measure."
+        }
+      ],
+      "links": [
+        "climate.precipitation",
+        "ecology.soil_moisture",
+        "patho.waterborne",
+        "05-fluid-layer",
+        "resource.water_sources"
+      ],
+      "micro_subsystems": [
+        "disaster.snowmelt_peak",
+        "disaster.levee_tech",
+        "disaster.levee_failure"
+      ],
+      "era_scaled_params": [
+        "drainage"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.0
+        ],
+        "2": [
+          1.2
+        ],
+        "3": [
+          1.5
+        ],
+        "4": [
+          1.8
+        ]
+      },
+      "notes": "Floodplains are both the most fertile and most dangerous land - settlement choice is a bet.",
+      "params": {
+        "snowmelt": 0.0,
+        "drainage": 0.05,
+        "flood_event": 0.0,
+        "max_depth": 2.0
+      },
+      "mutable": false
+    },
+    {
+      "id": "disaster.seismicity",
+      "name": "Seismicity & Earthquakes",
+      "domain": "disaster",
+      "tier": 0,
+      "scope": "world",
+      "state": [
+        {
+          "name": "Stress",
+          "init": 0.3,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 tectonic loading"
+        },
+        {
+          "name": "Aftershocks",
+          "init": 0,
+          "range": [
+            0,
+            10
+          ],
+          "unit": "count"
+        }
+      ],
+      "tick_formula": "Stress += 0.0002*regional_rate; if Stress>0.9: M = 4 + 3*Stress; Stress = 0.1; Aftershocks = k_omori/(t+c_omori)**p_omori; damage = 0.1*M*structure_quality",
+      "restore": "periodic release cycle (elastic rebound) discharges stress; aftershock decay per Omori's law",
+      "science": "Elastic rebound theory (stress accumulation and sudden release); Omori's law aftershock decay n(t)=k/(t+c)^p; magnitude-damage relationship with construction quality",
+      "inputs": [],
+      "hooks": {
+        "difficulty": {
+          "shaking": "quake week => +0.4"
+        },
+        "modifiers": {
+          "aftershock_jitter": "Aftershocks>2 => 0.92"
+        },
+        "drives": {
+          "survival": "aftershock => +0.1"
+        },
+        "perception": {
+          "ground_hum": "Stress>0.75 (precursor)"
+        },
+        "accumulators": {
+          "chaos": "quake => +0.03"
+        }
+      },
+      "events": [
+        {
+          "type": "disaster.quake.tremor",
+          "trigger": "Stress>0.75",
+          "cooldown": 10080,
+          "viewer": "A low hum rises from the ground; pots rattle on their shelves. The animals have been restless for days."
+        },
+        {
+          "type": "disaster.quake.major",
+          "trigger": "Stress release >0.9",
+          "cooldown": 10080,
+          "viewer": "The ground shudders like a waking beast; clay pots leap from shelves and the river jumps its banks for a moment."
+        },
+        {
+          "type": "disaster.quake.aftershock",
+          "trigger": "Omori tail",
+          "cooldown": 1440,
+          "viewer": "Another jolt, smaller, mocking; people sleep outside, watchful."
+        }
+      ],
+      "links": [
+        "05-structure",
+        "physio.wound_healing",
+        "psych.grief_trauma",
+        "social.cohesion",
+        "03-build"
+      ],
+      "micro_subsystems": [
+        "disaster.fault_lines",
+        "disaster.quake_resilient_build",
+        "disaster.tsunami_risk"
+      ],
+      "era_scaled_params": [
+        "regional_rate"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.0
+        ],
+        "2": [
+          1.0
+        ],
+        "3": [
+          1.0
+        ],
+        "4": [
+          1.0
+        ]
+      },
+      "notes": "Precursors (ground hum, animal panic) are perception packets - foresight is teachable. Regional rate is world-generation data.",
+      "params": {
+        "regional_rate": 1.0,
+        "k_omori": 5.0,
+        "c_omori": 0.5,
+        "p_omori": 1.0,
+        "structure_quality": 0.3
+      },
+      "mutable": false
+    },
+    {
+      "id": "disaster.stormgen",
+      "name": "Storm Genesis",
+      "domain": "disaster",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "Sg",
+          "init": 0.2,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 potential"
+        }
+      ],
+      "tick_formula": "Sg = clamp(0.4*f(sea_T,26,31) + 0.3*(1 - wind_shear) + 0.3*H - 0.2*season_off, 0, 1); if Sg>0.8: tropical_storm; storm_wind = 20*Sg; storm_surge = 0.5*Sg; storm_rain = 2*Sg",
+      "restore": "seasonal cycle; storms discharge potential",
+      "science": "Tropical cyclone genesis conditions (sea surface temp >26C, low wind shear, high humidity); temperate storm formation from thermal gradients",
+      "inputs": [
+        "climate.temperature",
+        "climate.wind",
+        "climate.humidity"
+      ],
+      "hooks": {
+        "difficulty": {
+          "storm_track": "Sg>0.7 => +0.4"
+        },
+        "modifiers": {
+          "lashing_rain": "storm => 0.85"
+        },
+        "drives": {
+          "survival": "Sg>0.7 => +0.2"
+        },
+        "perception": {
+          "storm_watch": "Sg>0.6"
+        },
+        "accumulators": {
+          "chaos": "landfall => +0.03"
+        }
+      },
+      "events": [
+        {
+          "type": "disaster.storm.watch",
+          "trigger": "Sg>0.6",
+          "cooldown": 4320,
+          "viewer": "The sea swells oddly and the birds fly inland; the fishermen haul their boats high up the beach."
+        },
+        {
+          "type": "disaster.storm.landfall",
+          "trigger": "Sg>0.8",
+          "cooldown": 10080,
+          "viewer": "The wind arrives like an army; roofs peel away and the rain comes in sideways, hissing."
+        },
+        {
+          "type": "disaster.storm.calm_eye",
+          "trigger": "mid-storm lull",
+          "cooldown": 10080,
+          "viewer": "Suddenly, silence - the eye passes overhead and the sun bleeds through. The old ones know this is the worst part."
+        }
+      ],
+      "links": [
+        "climate.wind",
+        "climate.precipitation",
+        "disaster.flood_index",
+        "05-structure",
+        "psych.fear_state"
+      ],
+      "micro_subsystems": [
+        "disaster.storm_surge",
+        "disaster.cyclone_track",
+        "disaster.typhoon_shelter"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "Coastal settlements face stormgen; inland ones face floodgen - geography is destiny at Tier 0.",
+      "params": {
+        "sea_T": 28.0,
+        "wind_shear": 0.3,
+        "season_off": 0.2,
+        "tropical_storm": 0.0,
+        "temp_gradient": 0.5
+      },
+      "mutable": false
+    },
+    {
+      "id": "disaster.pest_boom",
+      "name": "Pest Outbreak / Plague of Teeth",
+      "domain": "disaster",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "Pest",
+          "init": 0.1,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 swarm intensity"
+        }
+      ],
+      "tick_formula": "breeding_window = f(S,0.3,0.7)*f(T,22,35); Pest += (0.05*breeding_window - 0.02*predators - 0.03*control)*dt; if Pest>0.6: crop_loss += 0.1; stored_loss += 0.05",
+      "restore": "natural die-off when food is exhausted + predation + control measures; breeding_window closes as conditions leave the window",
+      "science": "Desert locust / rodent outbreak ecology: boom-bust breeding triggered by wet-dry transitions, swarm consumption, natural enemies, control (culling, smoke, fire)",
+      "inputs": [
+        "climate.precipitation",
+        "ecology.soil_moisture",
+        "ecology.grass_biomass",
+        "climate.temperature"
+      ],
+      "hooks": {
+        "difficulty": {
+          "swarm": "Pest>0.5 => +0.3 (farming)"
+        },
+        "modifiers": {
+          "devoured": "Pest>0.7 => 0.80 (harvest)"
+        },
+        "drives": {
+          "survival": "Pest>0.6 => +0.15"
+        },
+        "perception": {
+          "cloud_on_horizon": "Pest>0.4"
+        },
+        "accumulators": {
+          "chaos": "Pest>0.7 => +0.002/tick"
+        }
+      },
+      "events": [
+        {
+          "type": "disaster.pest.swarm_sighting",
+          "trigger": "Pest>0.4",
+          "cooldown": 4320,
+          "viewer": "A shimmering cloud on the horizon - not smoke, but wings. The fields have maybe a day left."
+        },
+        {
+          "type": "disaster.pest.plague_of_teeth",
+          "trigger": "Pest>0.8",
+          "cooldown": 10080,
+          "viewer": "They come in a wave that darkens the sun: teeth and legs and the sound of ten thousand jaws. The harvest is gone by evening."
+        },
+        {
+          "type": "disaster.pest.harvest_saved",
+          "trigger": "control success",
+          "cooldown": 10080,
+          "viewer": "Smoke trenches and beating drums turned the tide; the fields are ragged but standing."
+        }
+      ],
+      "links": [
+        "climate.precipitation",
+        "ecology.grass_biomass",
+        "micro.vermin_scavenge",
+        "resource.forage_stock",
+        "06-conflict"
+      ],
+      "micro_subsystems": [
+        "disaster.locust_gregarization",
+        "disaster.rodent_cycle",
+        "disaster.biological_control"
+      ],
+      "era_scaled_params": [
+        "control"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.5
+        ],
+        "2": [
+          2.0
+        ],
+        "3": [
+          2.5
+        ],
+        "4": [
+          3.0
+        ]
+      },
+      "notes": "Monoculture (era 2+) feeds pest booms; diversity and storage hygiene are the quiet defenses.",
+      "params": {
+        "predators": 0.02,
+        "control": 0.2,
+        "breeding_window": 0.0
+      },
+      "mutable": true,
+      "delta_decay": 0.002,
+      "causal_agent_triggers": [
+        {
+          "action": "cull_pests",
+          "var": "Pest",
+          "delta": -0.03
+        }
+      ]
+    },
+    {
+      "id": "disaster.pandemic_potential",
+      "name": "Pandemic Potential / Epidemic Connectivity",
+      "domain": "disaster",
+      "tier": 0,
+      "scope": "world",
+      "state": [
+        {
+          "name": "Rp",
+          "init": 0.1,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 R0 trend"
+        },
+        {
+          "name": "Mut",
+          "init": 0,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 drift"
+        }
+      ],
+      "tick_formula": "Rp += (0.02*local_outbreaks*era_connectivity - 0.03*containment)*dt; Mut += 0.001*epidemic_events; if Mut>0.5: strain_shift; second_wave = strain_shift; if era>=4: Rp -= 0.02*containment",
+      "restore": "containment and herd immunity; institutions (era 4+) as negative feedback",
+      "science": "Epidemic network theory: connectivity (trade) multiplies R0; pathogen mutation drift; containment measures; institutional quarantine as civilization-scale feedback",
+      "inputs": [
+        "patho.airborne",
+        "patho.waterborne",
+        "patho.zoonosis"
+      ],
+      "hooks": {
+        "difficulty": {
+          "plague_fear": "Rp>0.6 => +0.3 (trade/social)"
+        },
+        "modifiers": {
+          "closed_gates": "Rp>0.7 => 0.85 (trade)"
+        },
+        "drives": {
+          "survival": "Rp>0.6 => +0.15"
+        },
+        "perception": {
+          "ships_quarantine": "Rp>0.5"
+        },
+        "accumulators": {
+          "chaos": "pandemic => +0.03"
+        }
+      },
+      "events": [
+        {
+          "type": "disaster.pandemic.plague_ships",
+          "trigger": "era>=2 and Rp>0.5",
+          "cooldown": 14400,
+          "viewer": "The traders' boat is turned away from the shore; a flag of red cloth flies from its mast, and no one answers its hails."
+        },
+        {
+          "type": "disaster.pandemic.quarantine_council",
+          "trigger": "era>=3 and Rp>0.6",
+          "cooldown": 14400,
+          "viewer": "The council argues for three days and decides in one: the sick quarter is sealed, and guards are posted with real resolve."
+        },
+        {
+          "type": "disaster.pandemic.second_wave",
+          "trigger": "Mut>0.5",
+          "cooldown": 14400,
+          "viewer": "Just as the village breathes easy, the fever returns with a new face - the survivors' blood no longer stops it."
+        }
+      ],
+      "links": [
+        "patho.airborne",
+        "patho.waterborne",
+        "patho.zoonosis",
+        "06-trade",
+        "06-governance"
+      ],
+      "micro_subsystems": [
+        "disaster.strain_mutation",
+        "disaster.trade_network_topology",
+        "disaster.quarantine_ethics"
+      ],
+      "era_scaled_params": [
+        "era_connectivity",
+        "containment"
+      ],
+      "era_profile": {
+        "0": [
+          1.0,
+          0.0
+        ],
+        "1": [
+          1.2,
+          0.0
+        ],
+        "2": [
+          2.0,
+          0.2
+        ],
+        "3": [
+          3.0,
+          0.4
+        ],
+        "4": [
+          4.0,
+          0.8
+        ]
+      },
+      "notes": "Connectivity is the double-edged sword of civilization - the same roads that carry grain carry plague.",
+      "params": {
+        "local_outbreaks": 0.0,
+        "era_connectivity": 1.0,
+        "containment": 1.0,
+        "epidemic_events": 0.0,
+        "strain_shift": 0.0
+      },
+      "mutable": false
+    },
+    {
+      "id": "micro.soil_decomp",
+      "name": "Microbial Soil Decomposition",
+      "domain": "micro",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "Dc",
+          "init": 0.4,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 rate"
+        }
+      ],
+      "tick_formula": "Dc = 0.02*Q10(T,20)*f(S,0.2,0.7)*litter_input; nutrient_release = 0.02*Dc; CO2_flux = 0.01*Dc",
+      "restore": "substrate-limited by litter_input; moisture and temperature windows bound activity; rate reverts to ~0 outside the window",
+      "science": "Soil organic matter decomposition (CENTURY-type model): temperature sensitivity Q10, moisture window, substrate limitation; mineralization feeds soil fertility",
+      "inputs": [
+        "climate.temperature",
+        "ecology.soil_moisture",
+        "ecology.grass_biomass"
+      ],
+      "hooks": {
+        "difficulty": {},
+        "modifiers": {},
+        "drives": {},
+        "perception": {
+          "mushroom_rings": "Dc>0.7"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "micro.decomp.mushroom_rings",
+          "trigger": "Dc>0.7",
+          "cooldown": 4320,
+          "viewer": "Fairy rings of mushrooms push through the leaf litter overnight - the soil is busy beneath their feet."
+        },
+        {
+          "type": "micro.decomp.frozen_ground",
+          "trigger": "Dc<0.05 in winter",
+          "cooldown": 10080,
+          "viewer": "The ground locks solid; leaves pile up unshed, waiting for the thaw."
+        }
+      ],
+      "links": [
+        "ecology.soil_fertility",
+        "climate.temperature",
+        "ecology.soil_moisture",
+        "ecology.grass_biomass",
+        "micro.fermentation"
+      ],
+      "micro_subsystems": [
+        "micro.fungal_networks",
+        "micro.methanogenesis",
+        "micro.litter_layer"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "The invisible engine of fertility - every harvest ultimately pays a debt to this layer.",
+      "params": {
+        "litter_input": 1.0
+      },
+      "mutable": false
+    },
+    {
+      "id": "micro.fermentation",
+      "name": "Fermentation Culture",
+      "domain": "micro",
+      "tier": 0,
+      "scope": "population",
+      "state": [
+        {
+          "name": "Fm",
+          "init": 0.1,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 activity"
+        },
+        {
+          "name": "Fk",
+          "init": 0,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 knowledge"
+        }
+      ],
+      "tick_formula": "Fm = 0.3*f(T,10,35)*moisture_storage*(1 + 2*Fk); if Fk>0: preserve_bonus = 0.4*Fk, nutrition_unlock = 0.2*Fk; Fk += 0.01*experiments_success",
+      "restore": "activity bounded by temperature/moisture windows; knowledge grows only via successful experiments (consumed substrate limits growth)",
+      "science": "Food microbiology: lactofermentation as preservation and nutrition enhancement; knowledge-gated technique (discovery graph); spoilage vs fermentation boundary",
+      "inputs": [
+        "climate.temperature",
+        "patho.spoilage"
+      ],
+      "hooks": {
+        "difficulty": {},
+        "modifiers": {
+          "sour_bread": "Fk>0.3 => 1.05 (food value)"
+        },
+        "drives": {},
+        "perception": {
+          "bubbling_pots": "Fm>0.5"
+        },
+        "accumulators": {
+          "progress": "Fk first discovery => +0.01"
+        }
+      },
+      "events": [
+        {
+          "type": "micro.ferment.first_bubble",
+          "trigger": "Fk crosses 0.1",
+          "cooldown": 14400,
+          "viewer": "The grain mash in the clay pot fizzes and turns; someone tastes it and does not die - a quiet revolution."
+        },
+        {
+          "type": "micro.ferment.sour_ale",
+          "trigger": "Fk>0.5 and drink made",
+          "cooldown": 14400,
+          "viewer": "The first ale is shared around the fire; the drink loosens tongues, and the songs get bolder."
+        },
+        {
+          "type": "micro.ferment.rot",
+          "trigger": "spoilage cross",
+          "cooldown": 14400,
+          "viewer": "A jar bursts with a foul hiss; what was meant to keep has turned against them."
+        }
+      ],
+      "links": [
+        "patho.spoilage",
+        "03-knowledge",
+        "social.cohesion",
+        "06-trade",
+        "physio.energy_balance"
+      ],
+      "micro_subsystems": [
+        "micro.starter_cultures",
+        "micro.brewing_tech",
+        "micro.cheese_making"
+      ],
+      "era_scaled_params": [
+        "Fk_gain"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          2.0
+        ],
+        "2": [
+          3.0
+        ],
+        "3": [
+          4.0
+        ],
+        "4": [
+          5.0
+        ]
+      },
+      "notes": "Fermentation is a discovery-gated technique - it converts surplus into durability and culture.",
+      "params": {
+        "moisture_storage": 0.5,
+        "Fk_gain": 0.3,
+        "experiments_success": 0.0,
+        "preserve_bonus": 0.4,
+        "nutrition_unlock": 0.2
+      },
+      "mutable": true,
+      "delta_decay": 0.001,
+      "causal_agent_triggers": [
+        {
+          "action": "experiment_ferment",
+          "var": "Fk",
+          "delta": 0.01
+        }
+      ]
+    },
+    {
+      "id": "micro.weed_competition",
+      "name": "Weed Competition",
+      "domain": "micro",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "Wc",
+          "init": 0.2,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 cover"
+        }
+      ],
+      "tick_formula": "Wc += (0.03*seed_bank*moisture_ok - 0.05*weeding_labor)*dt; crop_yield_mult = 1 - 0.6*Wc; if Wc>0.6: crop_loss_event",
+      "restore": "weeding labor clears cover; fallow reduces seed bank; seed-bank persistence is the chronic floor",
+      "science": "Crop-weed competition ecology: weeds compete for light, water, nutrients; seed bank persistence; labor-intensive control; yield loss functions",
+      "inputs": [
+        "ecology.soil_moisture",
+        "ecology.soil_fertility"
+      ],
+      "hooks": {
+        "difficulty": {
+          "choked": "Wc>0.5 => +0.3 (farming)"
+        },
+        "modifiers": {
+          "clean_rows": "Wc<0.15 => 1.06 (farming)"
+        },
+        "drives": {},
+        "perception": {
+          "green_invasion": "Wc>0.5"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "micro.weed.choked_field",
+          "trigger": "Wc>0.6",
+          "cooldown": 4320,
+          "viewer": "The cultivated rows have disappeared under a tide of green; the crop is in there somewhere, losing."
+        },
+        {
+          "type": "micro.weed.weeding_week",
+          "trigger": "collective weeding effort",
+          "cooldown": 10080,
+          "viewer": "Everyone works the rows from dawn to dusk, bent double; the field emerges again, row by row."
+        }
+      ],
+      "links": [
+        "ecology.soil_fertility",
+        "ecology.soil_moisture",
+        "03-craft",
+        "physio.fatigue",
+        "ecology.pollinators"
+      ],
+      "micro_subsystems": [
+        "micro.seed_bank_dynamics",
+        "micro.mulch_tech",
+        "micro.crop_rotation"
+      ],
+      "era_scaled_params": [
+        "weeding_labor"
+      ],
+      "era_profile": {
+        "0": [
+          1.0
+        ],
+        "1": [
+          1.0
+        ],
+        "2": [
+          1.1
+        ],
+        "3": [
+          1.2
+        ],
+        "4": [
+          1.3
+        ]
+      },
+      "notes": "Weeds are the eternal labor sink of agriculture - the field's quiet tax on attention.",
+      "params": {
+        "seed_bank": 0.5,
+        "moisture_ok": 1.0,
+        "weeding_labor": 0.05
+      },
+      "mutable": true,
+      "delta_decay": 0.001,
+      "causal_agent_triggers": [
+        {
+          "action": "weed",
+          "var": "Wc",
+          "delta": -0.03
+        }
+      ]
+    },
+    {
+      "id": "micro.vermin_scavenge",
+      "name": "Vermin & Stored-Grain Loss",
+      "domain": "micro",
+      "tier": 0,
+      "scope": "population",
+      "state": [
+        {
+          "name": "V",
+          "init": 0.2,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 infestation"
+        }
+      ],
+      "tick_formula": "storage_access = 1 - granary_tech; V += (0.02*storage_access*warm_season*density - 0.03*culling)*dt; grain_loss = 0.1*V*stored",
+      "restore": "culling and granary storage reduce access; warm-season density decays with cold",
+      "science": "Post-harvest loss ecology: rodent/insect storage losses, temperature seasonality, mitigation by granary design and biological control (cats!)",
+      "inputs": [
+        "disaster.pest_boom",
+        "micro.wildlife_habituation"
+      ],
+      "hooks": {
+        "difficulty": {},
+        "modifiers": {},
+        "drives": {},
+        "perception": {
+          "scurry": "V>0.4"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "micro.vermin.rats_in_granary",
+          "trigger": "V>0.4",
+          "cooldown": 4320,
+          "viewer": "Scratching in the grain at night; the stores are being eaten from the inside, one stolen mouthful at a time."
+        },
+        {
+          "type": "micro.vermin.cat_adoption",
+          "trigger": "V>0.5 and habituation>0.6",
+          "cooldown": 14400,
+          "viewer": "A wild cat has taken to the granary, and the rats are leaving. Someone leaves out milk; it stays."
+        }
+      ],
+      "links": [
+        "micro.wildlife_habituation",
+        "patho.zoonosis",
+        "resource.forage_stock",
+        "03-craft",
+        "disaster.pest_boom"
+      ],
+      "micro_subsystems": [
+        "micro.granary_design",
+        "micro.rat_war",
+        "micro.domestication_of_cat"
+      ],
+      "era_scaled_params": [
+        "granary_tech"
+      ],
+      "era_profile": {
+        "0": [
+          0.0
+        ],
+        "1": [
+          0.4
+        ],
+        "2": [
+          0.7
+        ],
+        "3": [
+          0.9
+        ],
+        "4": [
+          1.0
+        ]
+      },
+      "notes": "The cat adoption chain is a full domestication micro-story hiding in a storage factor.",
+      "params": {
+        "storage_access": 1.0,
+        "warm_season": 0.5,
+        "culling": 0.01,
+        "grain_loss": 0.1,
+        "stored": 0.5,
+        "granary_tech": 1.0
+      },
+      "mutable": true,
+      "delta_decay": 0.001,
+      "causal_agent_triggers": [
+        {
+          "action": "set_traps",
+          "var": "V",
+          "delta": -0.02
+        },
+        {
+          "action": "build_granary",
+          "var": "V",
+          "delta": -0.03
+        }
+      ]
+    },
+    {
+      "id": "micro.wildlife_habituation",
+      "name": "Wildlife Habituation",
+      "domain": "micro",
+      "tier": 0,
+      "scope": "population",
+      "state": [
+        {
+          "name": "Hb",
+          "init": 0.2,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 per species"
+        }
+      ],
+      "tick_formula": "Hb += (0.01*settlement_proximity - 0.02*hunting_fear)*dt; prey_naivete = Hb*0.3; if Hb>0.8: domestication_potential = 0.3 + 0.5*Hb",
+      "restore": "hunting pressure re-wilds the population; proximity habituates - a bounded two-way feedback",
+      "science": "Prey naivete and domestication pathways: repeated non-lethal proximity reduces flight distance; hunting pressure selects for wariness; domestication as habituation threshold (Belyaev-type selection)",
+      "inputs": [
+        "res.game_stock",
+        "ecology.predator_prey"
+      ],
+      "hooks": {
+        "difficulty": {
+          "wary_woods": "Hb<0.15 => +0.3 (hunting)",
+          "bold_prey": "Hb>0.6 => -0.3 (hunting)"
+        },
+        "modifiers": {
+          "easy_stalk": "Hb>0.5 => 1.08"
+        },
+        "drives": {},
+        "perception": {
+          "bold_deer": "Hb>0.5"
+        },
+        "accumulators": {
+          "progress": "domestication first => +0.02"
+        }
+      },
+      "events": [
+        {
+          "type": "micro.habituation.bold_deer",
+          "trigger": "Hb>0.5",
+          "cooldown": 4320,
+          "viewer": "A deer walks through the edge of camp, unhurried, grazing; the children freeze and stare."
+        },
+        {
+          "type": "micro.habituation.domestication_seed",
+          "trigger": "Hb>0.8 and era>=1",
+          "cooldown": 14400,
+          "viewer": "The wolf pup that followed the hunters all autumn has not left. It eats from their hands now; no one remembers deciding."
+        },
+        {
+          "type": "micro.habituation.wary_woods",
+          "trigger": "Hb<0.15",
+          "cooldown": 10080,
+          "viewer": "The game has learned: one glimpse of a human silhouette and the woods empty out."
+        }
+      ],
+      "links": [
+        "resource.game_stock",
+        "ecology.predator_prey",
+        "03-discoveries",
+        "micro.vermin_scavenge",
+        "patho.zoonosis"
+      ],
+      "micro_subsystems": [
+        "micro.domestication_syndrome",
+        "micro.herding_behavior",
+        "micro.semiwild_herds"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "Domestication is an emergent threshold, not a tech button - and living with animals invites their diseases (zoonosis).",
+      "params": {
+        "settlement_proximity": 0.5,
+        "hunting_fear": 0.3
+      },
+      "mutable": true,
+      "delta_decay": 0.001,
+      "causal_agent_triggers": [
+        {
+          "action": "feed_wildlife",
+          "var": "Hb",
+          "delta": 0.015
+        },
+        {
+          "action": "hunt",
+          "var": "Hb",
+          "delta": -0.01
+        }
+      ]
+    },
+    {
+      "id": "micro.insect_vectors",
+      "name": "Insect Vector Activity",
+      "domain": "micro",
+      "tier": 0,
+      "scope": "tile",
+      "state": [
+        {
+          "name": "Vc",
+          "init": 0.3,
+          "range": [
+            0,
+            1
+          ],
+          "unit": "0-1 activity"
+        }
+      ],
+      "tick_formula": "Vc = f(T,18,32)*f(standing_water,0.1,0.9)*season_mult(day); vector_risk = Vc*agent_density; nuisance = Vc*0.3",
+      "restore": "seasonal and standing-water windows bound activity; no accumulation (direct function, resets each tick)",
+      "science": "Vector ecology: mosquito/tick activity windows (temperature, breeding water), vector-borne transmission risk scaling with vector abundance and host density; nuisance effects on sleep",
+      "inputs": [
+        "climate.temperature",
+        "ecology.water_body"
+      ],
+      "hooks": {
+        "difficulty": {
+          "biting": "Vc>0.5 => +0.15 (night)"
+        },
+        "modifiers": {
+          "torment": "Vc>0.6 => 0.95 (sleep/rest)"
+        },
+        "drives": {},
+        "perception": {
+          "mosquito_hum": "Vc>0.5"
+        },
+        "accumulators": {}
+      },
+      "events": [
+        {
+          "type": "micro.vectors.mosquito_hum",
+          "trigger": "Vc>0.5",
+          "cooldown": 2880,
+          "viewer": "The dusk hum begins at the water's edge - a million tiny needles tuning up for the night."
+        },
+        {
+          "type": "micro.vectors.biting_season",
+          "trigger": "Vc>0.7",
+          "cooldown": 4320,
+          "viewer": "The season of bites is upon them; smoke smudges keep the worst away, but sleep comes expensive."
+        },
+        {
+          "type": "micro.vectors.still_nights",
+          "trigger": "Vc<0.1",
+          "cooldown": 4320,
+          "viewer": "The first cold night silences the hum; the relief is almost audible."
+        }
+      ],
+      "links": [
+        "ecology.water_body",
+        "physio.sleep_quality",
+        "patho.zoonosis",
+        "climate.temperature",
+        "ecology.pollinators"
+      ],
+      "micro_subsystems": [
+        "micro.vector_breeding_sites",
+        "micro.smudge_tech",
+        "micro.drainage_tech"
+      ],
+      "era_scaled_params": [],
+      "era_profile": {
+        "0": [],
+        "1": [],
+        "2": [],
+        "3": [],
+        "4": []
+      },
+      "notes": "The vector layer converts standing water into disease pressure - drainage is a quiet public-health tech.",
+      "params": {
+        "standing_water": 0.4,
+        "season_mult": 1.0,
+        "agent_density": 1.0
+      },
+      "mutable": false
+    }
+  ],
+  "engine_context": [
+    "CO2_flux",
+    "K_f",
+    "K_g",
+    "K_q",
+    "M",
+    "Ps_sleep_session",
+    "T_landsea",
+    "T_storage",
+    "W_base_dir",
+    "W_wind_chill",
+    "action_energy",
+    "action_load",
+    "activity",
+    "activity_mult",
+    "age_factor",
+    "agent_density",
+    "awake",
+    "betrayal",
+    "birth",
+    "bloom_toxin",
+    "boredom_floor",
+    "breeding_window",
+    "c_omori",
+    "canopy",
+    "cap",
+    "capability_discount",
+    "cautery",
+    "cloud_cover",
+    "co_presence",
+    "colony_stress",
+    "comfort",
+    "communal_norm",
+    "compression",
+    "conflict_events",
+    "conflict_ladder_roll",
+    "consolidation",
+    "contact",
+    "contact_rate",
+    "content_distortion",
+    "control",
+    "creativity_dip",
+    "crop_loss",
+    "crop_loss_event",
+    "crop_yield_mult",
+    "crowding",
+    "culling",
+    "cult_area",
+    "danger",
+    "danger_near",
+    "de_escalation",
+    "deep_wound",
+    "deficiency",
+    "density",
+    "density_factor",
+    "depth",
+    "dietary_need",
+    "dilution",
+    "dirt_load",
+    "discovery_satiation",
+    "disease_susc",
+    "distance_decay",
+    "domestication_potential",
+    "drift",
+    "drink_rate",
+    "drying",
+    "e",
+    "eaten",
+    "epidemic_events",
+    "era",
+    "era_density",
+    "era_gate",
+    "era_intensity",
+    "era_sanitation",
+    "experiment_drive",
+    "experiments_success",
+    "exposure",
+    "extraction_cost",
+    "fair_trade",
+    "famine",
+    "fatigue_penalty",
+    "fecal_load",
+    "fire_loss",
+    "fitness",
+    "fixation",
+    "flood_event",
+    "flood_mix",
+    "food_poisoning_risk",
+    "forced_sleep",
+    "fuel_demand",
+    "gamma",
+    "gamma_a",
+    "gamma_w",
+    "gathered_share",
+    "gossip_weight",
+    "grain_loss",
+    "graze",
+    "grief",
+    "health",
+    "heat_cap",
+    "heat_illness",
+    "heat_injury",
+    "humidity_season",
+    "hunger",
+    "hunt_actions",
+    "hunting_fear",
+    "hygiene",
+    "hypothermia",
+    "ignition",
+    "immune",
+    "immune_penalty",
+    "inflow",
+    "inflow_rate",
+    "insult_events",
+    "intake",
+    "intake_rate",
+    "irrig_in",
+    "k_omori",
+    "kept_promise",
+    "lat",
+    "leach",
+    "leveling_events",
+    "lightning",
+    "lineage",
+    "litter",
+    "litter_input",
+    "local_outbreaks",
+    "location_factor",
+    "loss",
+    "loss_events",
+    "losses",
+    "m",
+    "max_depth",
+    "mean_fear",
+    "mean_stress",
+    "migration_in",
+    "migration_talk",
+    "mining_rate",
+    "mixing",
+    "moisture_storage",
+    "myth_weight",
+    "new_wounds",
+    "noise",
+    "nuisance",
+    "nutrient_release",
+    "nutrition",
+    "nutrition_loss",
+    "nutrition_unlock",
+    "origin_story",
+    "outflow",
+    "overharvest_years",
+    "p_omori",
+    "parent_Gr",
+    "per",
+    "phase_moon",
+    "pop",
+    "pop_density",
+    "poultice",
+    "predation",
+    "predators",
+    "preserve_bonus",
+    "preserved",
+    "prey_naivete",
+    "quake",
+    "r_f",
+    "r_g",
+    "raw_water",
+    "refuge",
+    "refutation",
+    "regional_rate",
+    "regrowth",
+    "reported_trust",
+    "reservoir_load",
+    "resource_stress",
+    "rest",
+    "rest_bonus",
+    "retelling",
+    "revolution",
+    "risk_mod",
+    "rumor_fear",
+    "safety",
+    "safety_bonus",
+    "salting",
+    "scar",
+    "scarcity",
+    "scarcity_pressure",
+    "sea_T",
+    "season_mult",
+    "season_off",
+    "season_window",
+    "seasonal_drawdown",
+    "seasonal_wind",
+    "second_wave",
+    "security",
+    "seed_bank",
+    "seed_dispersal",
+    "sepsis_risk",
+    "settlement_proximity",
+    "shared_language",
+    "shared_meal",
+    "shared_threat",
+    "sleep_quality_note",
+    "sleep_session",
+    "sleeping",
+    "smelting_rate",
+    "smoking",
+    "snowmelt",
+    "social_drive",
+    "social_need",
+    "social_support",
+    "soil_contact",
+    "source_trust",
+    "stagnation",
+    "stampede_risk",
+    "standing_water",
+    "starvation",
+    "stored",
+    "stored_loss",
+    "storm_rain",
+    "storm_surge",
+    "storm_wind",
+    "strain_shift",
+    "structure_quality",
+    "stubble",
+    "sum",
+    "sun_elevation",
+    "telling_count",
+    "temp_comfort",
+    "temp_gradient",
+    "threat_events",
+    "treatment",
+    "treatment_knowledge",
+    "treaty",
+    "tropical_storm",
+    "undercooked",
+    "uptake",
+    "vector_risk",
+    "ventilation",
+    "warm_season",
+    "wealth_concentration",
+    "wind_shear",
+    "wins",
+    "withdrawal_risk"
+  ],
+  "delta_model": "final = clamp(base_formula(prev - delta) + accumulated_delta, range); delta *= (1 - delta_decay) per tick"
+}

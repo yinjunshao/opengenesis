@@ -1,0 +1,27 @@
+OpenGenesis Factor Registry - Validation Report
+registry: tier0_registry.json  schema v1.1  tier 0
+factors: 54  (Tier 0 spec: 40-60)
+
+domain breakdown:
+  climate     5  climate.temperature, climate.precipitation, climate.wind, climate.humidity, climate.lux
+  disaster    6  disaster.fire_index, disaster.flood_index, disaster.seismicity, disaster.stormgen, disaster.pest_boom, disaster.pandemic_potential
+  ecology     7  ecology.soil_moisture, ecology.grass_biomass, ecology.predator_prey, ecology.water_body, ecology.pollinators, ecology.soil_fertility, ecology.forest_stock
+  micro       6  micro.soil_decomp, micro.fermentation, micro.weed_competition, micro.vermin_scavenge, micro.wildlife_habituation, micro.insect_vectors
+  patho       6  patho.zoonosis, patho.waterborne, patho.parasites, patho.wound_infection, patho.airborne, patho.spoilage
+  physio      6  physio.energy_balance, physio.hydration, physio.fatigue, physio.thermoregulation, physio.wound_healing, physio.sleep_quality
+  psych       6  psych.stress_load, psych.fear_state, psych.morale, psych.loneliness, psych.grief_trauma, psych.curiosity
+  resource    6  resource.water_sources, resource.game_stock, resource.forage_stock, resource.wood_stock, resource.mineral_surface, resource.salt_access
+  social      6  social.gossip_flux, social.trust_decay, social.cohesion, social.stratification, social.tension, social.meme_weight
+
+link edges (factor->factor): 204  avg 3.78/factor  components: 1
+micro_subsystems declared: 162  (avg 3.0/factor)
+
+invariants:
+  V1 restore declared        : PASS (54/54 factors)
+  V2 event cooldowns >= 60   : PASS
+  V4 link graph connected    : PASS (1 component(s))
+  V5 hook numeric bounds     : PASS
+  V6 scope/cost profile      : {'agent': 14, 'population': 14, 'tile': 24, 'world': 2}
+
+ERRORS:   0
+WARNINGS: 0

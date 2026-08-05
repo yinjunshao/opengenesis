@@ -1,0 +1,10 @@
+{
+  "ticks_processed": 1440,
+  "actions_submitted": 480,
+  "actions_valid": 480,
+  "actions_invalid": 480,
+  "brain_timeouts": 0,
+  "brain_refusals": 0,
+  "parse_failures": 480,
+  "drift_events": 0
+}
