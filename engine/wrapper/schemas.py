@@ -32,6 +32,47 @@ class PhysiologyBaseline(BaseModel, extra="forbid"):
     pain_sensitivity: float = Field(default=1.0, ge=0.5, le=2.0,
                                     description="amplifies stress from physical damage")
 
+    # ── vital homeostat fields (dual-sided 0-100 bars, mid-point optimal) ──
+    # Tier-1 absolute necessities (death if unmet); both ends harmful.
+    hunger: float = Field(ge=0.0, le=100.0, default=40.0,
+                          description="0=starved, 100=over-satiated; opt 35-65")
+    thirst: float = Field(ge=0.0, le=100.0, default=40.0,
+                          description="0=dehydrated, 100=over-hydrated; opt 35-65")
+    # Tier-2 homeostatic bars (no instant death; amplify Tier-1 risk).
+    sleep_debt: float = Field(ge=0.0, le=100.0, default=30.0,
+                              description="0=rested, 100=deprived; opt 25-55")
+    body_temp_index: float = Field(ge=0.0, le=100.0, default=50.0,
+                                   description="0=extreme cold, 100=heat; opt 30-70")
+    nutrient_balance: float = Field(ge=0.0, le=100.0, default=50.0,
+                                    description="food variety balance; opt 35-65")
+    # Tier-3 consequence receiver / amplifier. NOTE: named _vital to avoid
+    # colliding with the pre-existing birth multiplier `immune_resilience`
+    # (1.0-centred) — both are additive and coexist.
+    immune_resilience_vital: float = Field(ge=0.0, le=100.0, default=55.0,
+                                           description="opt 40-70; low=illness risk")
+    cumulative_injury: float = Field(ge=0.0, le=100.0, default=0.0,
+                                     description="0 ideal; >20 degrades survival")
+    # mutable vital bookkeeping (persisted with the baseline)
+    food_history: list[str] = Field(default_factory=list,
+                                    description="recent eaten item kinds (variety)")
+    vital_death_ticks: dict = Field(default_factory=dict,
+                                    description="consecutive ticks at death threshold")
+    vital_bands: dict = Field(default_factory=dict,
+                              description="last emitted band per stat (hysteresis)")
+    # ── pathogen / disease state (world-persistent infections) ──
+    active_infections: list[str] = Field(
+        default_factory=list,
+        description="pathogen uids currently infecting this agent (may stack)")
+    recovered_pathogens: dict[str, float] = Field(
+        default_factory=dict,
+        description="pathogen uid -> residual immunity 0-1 after recovery")
+    infection_ticks: dict[str, int] = Field(
+        default_factory=dict,
+        description="pathogen uid -> ticks since infection (incubation timer)")
+    rot_meat_count: int = Field(
+        default=0, ge=0,
+        description="rotting meat items in inventory (personal pathogen risk)")
+
 
 class TemperamentBaseline(BaseModel, extra="forbid"):
     """Big-5-adjacent temperament multipliers modulating psych factor responses.
@@ -164,6 +205,16 @@ class ActionKind(StrEnum):
     FLEE = "flee"
     REST = "rest"
     EXPERIMENT = "experiment"
+    # spatial / culture / crafting intents (resolved by the lifecycle's
+    # subsystem action resolver; never mapped to engine actions)
+    PLACE = "place"
+    EQUIP = "equip"
+    CRAFT = "craft"
+    LAUNCH = "launch"  # ballistic/propulsion: throw or launch a craft
+    HARVEST = "harvest"  # extract from native entities (grove/deposit/herd)
+    EAT = "eat"       # consume an edible inventory item (hunger/nutrients)
+    DRINK = "drink"   # hydrate from inventory water or a water surface cell
+    PROPOSE_TRADE = "propose_trade"  # voluntary item exchange with another agent
 
 
 class AgentAction(BaseModel, extra="forbid"):
@@ -189,6 +240,7 @@ class BrainErrorKind(StrEnum):
     INVALID_ACTION = "invalid_action"
     MODEL_UNAVAILABLE = "model_unavailable"
     TRANSPORT_ERROR = "transport_error"
+    RESPONSE_TRUNCATED = "response_truncated"
 
 
 class AgentBrainResponse(BaseModel, extra="forbid"):
@@ -232,6 +284,10 @@ class BrainSocketConfig(BaseModel, extra="forbid"):
     generation_params: dict[str, Any] = Field(default_factory=dict)
     remote_request_timeout_seconds: float = 30.0
     max_retries_per_tick: int = 2
+    # separate connect / read timeouts (requests timeout=(connect, read));
+    # read_timeout falls back to remote_request_timeout_seconds when unset
+    connect_timeout_seconds: float | None = Field(default=10.0, ge=1.0, le=300.0)
+    read_timeout_seconds: float | None = Field(default=None, ge=1.0, le=600.0)
 
 
 class MemoryConfig(BaseModel, extra="forbid"):
@@ -252,3 +308,18 @@ class PromptBudgetConfig(BaseModel, extra="forbid"):
     min_short_term_kept: int = Field(default=2, ge=0, le=20)
     prune_aggressiveness: str = Field(default="balanced",
                                       pattern=r"^(gentle|balanced|aggressive)$")
+
+
+class ChatSessionConfig(BaseModel, extra="forbid"):
+    """Per-agent multi-turn chat-session window control.
+
+    The chat-session architecture keeps the static system prompt once per agent
+    lifetime and sends delta-only user messages each tick. This config bounds
+    how much history the session retains:
+      - max_turns: number of (user, assistant) PAIRS retained (drop oldest first)
+      - max_history_tokens: token budget for the whole retained session;
+        oldest pairs are dropped until the estimate fits
+    """
+    max_turns: int = Field(default=20, ge=1, le=500,
+                           description="max (user+assistant) pairs kept in chat_history")
+    max_history_tokens: int = Field(default=12000, ge=512, le=1000000)

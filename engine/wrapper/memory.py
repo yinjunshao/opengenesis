@@ -52,6 +52,19 @@ class TieredMemorySystem:
         self._dirty = True
 
     def add_episodic(self, entry: EpisodicEntry):
+        """Add a salient event to long-term memory.
+
+        Deduplication: an entry with the same narrative (case-insensitive) is
+        NOT duplicated — instead its salience is bumped (repeated experience
+        strengthens the memory, the rehearsal effect) and its tick updated.
+        This prevents identical memories flooding the retrieval context.
+        """
+        for existing in self.episodic:
+            if existing.narrative.strip().lower() == entry.narrative.strip().lower():
+                existing.salience = min(10.0, existing.salience + 1.0)
+                existing.tick = entry.tick
+                self._dirty = True
+                return
         self.episodic.append(entry)
         if len(self.episodic) > self.cfg.max_episodic:
             self.episodic[:] = self.episodic[-self.cfg.max_episodic:]

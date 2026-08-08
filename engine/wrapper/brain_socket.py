@@ -23,6 +23,8 @@ import time
 from abc import ABC, abstractmethod
 from typing import Any
 
+import requests
+
 from wrapper.schemas import BrainSocketConfig
 
 
@@ -44,8 +46,19 @@ class BrainSocketInterface(ABC):
 
     @abstractmethod
     def think(self, prompt: str) -> tuple[str, dict]:
-        """Return (raw_response_text, diagnostics_dict)."""
+        """Single-shot prompt (kept for compat: tests, demo pre-flight probe)."""
         ...
+
+    def think_messages(self, messages: list[dict]) -> tuple[str, dict]:
+        """Multi-turn chat-session call.
+
+        messages is the OpenAI-style [{role, content}, ...] array (may include a
+        leading system message). Default implementation concatenates user
+        contents for brains that only accept a single prompt (MockBrain).
+        Returns (raw_response_text, diagnostics_dict).
+        """
+        joined = "\n\n".join(m.get("content", "") for m in messages if m.get("role") == "user")
+        return self.think(joined)
 
 
 # ------------------------------------------------------------------ mock
@@ -79,7 +92,9 @@ class MockBrain(BrainSocketInterface):
 
     def think(self, prompt: str) -> tuple[str, dict]:
         self._counter += 1
-        diag = {"model": "mock", "tokens_used": 42,
+        est = max(1, len(prompt) // 4)
+        diag = {"model": "mock", "tokens_used": est + 8,
+                "prompt_tokens": est, "completion_tokens": 8,
                 "latency_ms": round(self.timeout_seconds * 1000), "counter": self._counter}
         # ── Step 4 taxonomy test modes ──
         if self.mode == "rate_limit":
@@ -130,82 +145,123 @@ class RemoteAPIBrain(BrainSocketInterface):
         self._api_key = _clarify(config.api_key_encrypted) if config.api_key_encrypted else ""
 
     def think(self, prompt: str) -> tuple[str, dict]:
-        import urllib.request
+        """Single-shot compat shim → multi-turn chat with one user message."""
+        return self.think_messages([{"role": "user", "content": prompt}])
 
-        payload = json.dumps({
+    def think_messages(self, messages: list[dict]) -> tuple[str, dict]:
+        payload = {
             "model": self.config.model_identifier or "gpt-4o-mini",
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
             "temperature": self.config.generation_params.get("temperature", 0.7),
-            "max_tokens": self.config.generation_params.get("max_tokens", 512),
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            self.config.endpoint_url,
-            data=payload,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self._api_key}",
-            },
-        )
+            # explicitly bounded output: prevents silent mid-sentence truncation
+            # from blowing past the model's context window on long sessions
+            "max_tokens": 768,
+        }
+        connect_timeout = self.config.connect_timeout_seconds
+        read_timeout = (self.config.read_timeout_seconds
+                        or self.config.remote_request_timeout_seconds)
         diag = {"endpoint": self.config.endpoint_url, "model": self.config.model_identifier}
         try:
             t0 = time.monotonic()
-            resp = urllib.request.urlopen(req, timeout=self.config.remote_request_timeout_seconds)
-            raw = resp.read().decode("utf-8")
-            body = json.loads(raw)
-            choice = body.get("choices", [{}])[0]
-            message = choice.get("message", {}).get("content", "")
+            resp = requests.post(
+                self.config.endpoint_url,
+                json=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self._api_key}",
+                },
+                timeout=(connect_timeout, read_timeout),
+            )
+            if resp.status_code != 200:
+                return self._classify_http_error(resp, diag)
+            try:
+                body = resp.json()
+            except ValueError:
+                diag["error"] = "response body is not valid JSON"
+                diag["error_kind"] = "transport_error"
+                return "", diag
+            # ── null-tolerant response parsing ──
+            choices = body.get("choices") or [{}]
+            choice = (choices[0] if choices else {}) or {}
+            message = choice.get("message") or {}
+            content = message.get("content") or ""
+            finish_reason = choice.get("finish_reason")
+            diag["finish_reason"] = finish_reason
             diag["latency_ms"] = round((time.monotonic() - t0) * 1000)
-            diag["tokens_used"] = choice.get("usage", {}).get("total_tokens", 0)
-            return message, diag
-        except urllib.error.HTTPError as e:
-            body = e.read().decode()[:1000] if e.fp else ""
-            diag["body"] = body
-            # ── error taxonomy (Step 4): classify by HTTP code + response body ──
-            if e.code == 429:
-                diag["error"] = "rate_limit"
-                diag["error_kind"] = "rate_limit"
-            elif e.code == 400 and any(k in body.lower() for k in
-                                       ("context", "max_tokens", "token", "length")):
-                diag["error"] = "context_window_exceeded"
-                diag["error_kind"] = "context_window_exceeded"
-            elif e.code == 413:
-                diag["error"] = "context_window_exceeded"
-                diag["error_kind"] = "context_window_exceeded"
-            elif e.code in (403, 400) and any(k in body.lower() for k in
-                                              ("refusal", "safety", "policy", "not allowed")):
-                diag["error"] = "safety_refusal"
+            # usage is TOP-LEVEL in the OpenAI/OpenRouter spec (some non-standard
+            # gateways put it per-choice; accept both)
+            usage = body.get("usage") or choice.get("usage") or {}
+            diag["tokens_used"] = usage.get("total_tokens", 0)
+            diag["prompt_tokens"] = usage.get("prompt_tokens", 0)
+            diag["completion_tokens"] = usage.get("completion_tokens", 0)
+
+            # ── strict finish_reason classification ──
+            # Only "stop" is a complete response. Anything else means the model
+            # was cut off: length = hit output limit, content_filter = safety
+            # refusal, null/empty/other = truncated mid-generation. The caller
+            # must NOT inject partial text into the chat session.
+            if finish_reason == "content_filter":
+                diag["error"] = "safety_refusal (finish_reason=content_filter)"
                 diag["error_kind"] = "safety_refusal"
                 diag["refusal_detected"] = True
-            elif e.code in (401, 403):
-                diag["error"] = f"auth_failure HTTP {e.code}"
-                diag["error_kind"] = "transport_error"
-            elif e.code in (404, 400) and "model" in body.lower():
-                diag["error"] = "model_unavailable"
-                diag["error_kind"] = "model_unavailable"
-            elif e.code in (500, 502, 503, 504):
-                diag["error"] = f"server_error HTTP {e.code}"
-                diag["error_kind"] = "transport_error"
-            else:
-                diag["error"] = f"HTTP {e.code}"
-                diag["error_kind"] = "transport_error"
-            return "", diag
-        except urllib.error.URLError as e:
-            reason = getattr(e, "reason", e)
-            if isinstance(reason, ConnectionRefusedError):
-                diag["error"] = "connection_failure"
-                diag["error_kind"] = "connection_failure"
-            else:
-                diag["error"] = f"transport: {e}"
-                diag["error_kind"] = "transport_error"
-            return "", diag
-        except TimeoutError:
+                return "", diag
+            if finish_reason == "length":
+                diag["error"] = "context_window_exceeded (finish_reason=length)"
+                diag["error_kind"] = "context_window_exceeded"
+                return "", diag
+            if finish_reason != "stop":
+                reason_txt = finish_reason if finish_reason is not None else "null"
+                diag["error"] = f"response_truncated (finish_reason={reason_txt})"
+                diag["error_kind"] = "response_truncated"
+                return "", diag
+            return content, diag
+        except requests.exceptions.Timeout:
             diag["error"] = "timeout"
             diag["error_kind"] = "timeout"
             return "", diag
-        except OSError as e:
+        except requests.exceptions.ConnectionError as e:
             diag["error"] = f"connection_failure: {e}"
             diag["error_kind"] = "connection_failure"
             return "", diag
+        except Exception as e:  # noqa: BLE001 — anything else is transport-level
+            diag["error"] = f"transport_error: {e}"
+            diag["error_kind"] = "transport_error"
+            return "", diag
+
+    @staticmethod
+    def _classify_http_error(resp, diag: dict) -> tuple[str, dict]:
+        """Classify non-200 responses via the Step-4 error taxonomy."""
+        body = resp.text[:1000] or ""
+        diag["body"] = body
+        code = resp.status_code
+        if code == 429:
+            diag["error"] = "rate_limit"
+            diag["error_kind"] = "rate_limit"
+        elif code == 400 and any(k in body.lower() for k in
+                                 ("context", "max_tokens", "token", "length")):
+            diag["error"] = "context_window_exceeded"
+            diag["error_kind"] = "context_window_exceeded"
+        elif code == 413:
+            diag["error"] = "context_window_exceeded"
+            diag["error_kind"] = "context_window_exceeded"
+        elif code in (403, 400) and any(k in body.lower() for k in
+                                        ("refusal", "safety", "policy", "not allowed")):
+            diag["error"] = "safety_refusal"
+            diag["error_kind"] = "safety_refusal"
+            diag["refusal_detected"] = True
+        elif code in (401, 403):
+            diag["error"] = f"auth_failure HTTP {code}"
+            diag["error_kind"] = "transport_error"
+        elif code in (404, 400) and "model" in body.lower():
+            diag["error"] = "model_unavailable"
+            diag["error_kind"] = "model_unavailable"
+        elif code in (500, 502, 503, 504):
+            diag["error"] = f"server_error HTTP {code}"
+            diag["error_kind"] = "transport_error"
+        else:
+            diag["error"] = f"HTTP {code}"
+            diag["error_kind"] = "transport_error"
+        return "", diag
 
 
 # ------------------------------------------------------------------ local ollama
@@ -223,23 +279,29 @@ class OllamaBrain(BrainSocketInterface):
         self.base_url = base_url or self.DEFAULT_BASE
 
     def think(self, prompt: str) -> tuple[str, dict]:
-        import urllib.request
+        """Single-shot compat shim → chat endpoint with one user message."""
+        return self.think_messages([{"role": "user", "content": prompt}])
 
-        payload = json.dumps({
+    def think_messages(self, messages: list[dict]) -> tuple[str, dict]:
+        payload = {
             "model": self.model,
-            "prompt": prompt,
+            "messages": messages,
             "stream": False,
-            "options": {"temperature": 0.7, "num_predict": 512},
-        }).encode("utf-8")
-        endpoint = f"{self.base_url.rstrip('/')}/api/generate"
-        req = urllib.request.Request(endpoint, data=payload,
-                                     headers={"Content-Type": "application/json"})
+            "options": {"temperature": 0.7, "num_predict": 768},  # bounded output
+        }
+        endpoint = f"{self.base_url.rstrip('/')}/api/chat"
         diag = {"model": self.model, "endpoint": endpoint}
         try:
             t0 = time.monotonic()
-            resp = urllib.request.urlopen(req, timeout=60.0)
-            raw = resp.read().decode("utf-8")
-            body = json.loads(raw)
+            resp = requests.post(endpoint, json=payload,
+                                 headers={"Content-Type": "application/json"},
+                                 timeout=(10.0, 60.0))
+            try:
+                body = resp.json()
+            except ValueError:
+                diag["error"] = "response body is not valid JSON"
+                diag["error_kind"] = "transport_error"
+                return "", diag
             if body.get("error"):
                 err = str(body["error"])
                 # ── error taxonomy: classify Ollama error payloads ──
@@ -253,38 +315,34 @@ class OllamaBrain(BrainSocketInterface):
                     diag["error"] = f"ollama_error: {err[:200]}"
                     diag["error_kind"] = "transport_error"
                 return "", diag
-            response = body.get("response", "")
+            response = (body.get("message") or {}).get("content") or ""
+            done = body.get("done", True)
+            done_reason = body.get("done_reason") or ""
+            diag["finish_reason"] = done_reason or ("stop" if done else None)
             diag["latency_ms"] = round((time.monotonic() - t0) * 1000)
             diag["eval_count"] = body.get("eval_count", 0)
+            diag["prompt_tokens"] = body.get("prompt_eval_count", 0)
+            diag["completion_tokens"] = body.get("eval_count", 0)
+            diag["tokens_used"] = diag["prompt_tokens"] + diag["completion_tokens"]
+            # ── strict completion classification (mirror of RemoteAPIBrain) ──
+            if done_reason == "length" or not done:
+                diag["error"] = ("response_truncated" if not done
+                                 else "context_window_exceeded (done_reason=length)")
+                diag["error_kind"] = ("response_truncated" if not done
+                                      else "context_window_exceeded")
+                return "", diag
             return response, diag
-        except urllib.error.HTTPError as e:
-            body = e.read().decode()[:500] if e.fp else ""
-            if e.code == 404:
-                diag["error"] = "model_unavailable"
-                diag["error_kind"] = "model_unavailable"
-            elif e.code == 413:
-                diag["error"] = "context_window_exceeded"
-                diag["error_kind"] = "context_window_exceeded"
-            else:
-                diag["error"] = f"HTTP {e.code}: {body[:100]}"
-                diag["error_kind"] = "transport_error"
-            return "", diag
-        except urllib.error.URLError as e:
-            reason = getattr(e, "reason", e)
-            if isinstance(reason, ConnectionRefusedError):
-                diag["error"] = "connection_failure"
-                diag["error_kind"] = "connection_failure"
-            else:
-                diag["error"] = f"transport: {e}"
-                diag["error_kind"] = "transport_error"
-            return "", diag
-        except TimeoutError:
+        except requests.exceptions.Timeout:
             diag["error"] = "timeout"
             diag["error_kind"] = "timeout"
             return "", diag
-        except (OSError, ConnectionError) as e:
+        except requests.exceptions.ConnectionError as e:
             diag["error"] = f"connection_failure: {e}"
             diag["error_kind"] = "connection_failure"
+            return "", diag
+        except Exception as e:  # noqa: BLE001 — anything else is transport-level
+            diag["error"] = f"transport_error: {e}"
+            diag["error_kind"] = "transport_error"
             return "", diag
 
 

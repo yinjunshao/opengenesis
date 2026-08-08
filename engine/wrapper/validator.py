@@ -38,6 +38,23 @@ KIND_TO_ENGINE = {
     ActionKind.MOVE: "idle",
     ActionKind.IDLE: "idle",
     ActionKind.INTERACT: "idle",
+    # subsystem intents (place/equip/craft) are resolved by the lifecycle
+    # action resolver BEFORE engine mapping — map to idle here so the world
+    # validator accepts them (no-op if they ever leak through)
+    ActionKind.PLACE: "idle",
+    ActionKind.EQUIP: "idle",
+    ActionKind.CRAFT: "idle",
+    # launch intents are resolved by the lifecycle action resolver before the
+    # engine mapping (ballistic/propulsion physics) — map to idle here so the
+    # world validator accepts the intent.
+    ActionKind.LAUNCH: "idle",
+    # trade proposals are resolved by the lifecycle action resolver before
+    # the engine mapping — map to idle here for validator acceptance
+    ActionKind.PROPOSE_TRADE: "idle",
+    ActionKind.HARVEST: "idle",
+    ActionKind.EAT: "idle",
+    ActionKind.DRINK: "idle",
+    ActionKind.REST: "idle",
 }
 
 

@@ -22,6 +22,7 @@ import random
 from evaluator import run_statements
 from events import _Ctx
 from formulas import build_env, factor_rng
+from orchestrator.event_validator import filter_world_record
 from registry import WorldSpec
 
 DELTA_CLAMP = 0.5       # max |accumulated agent delta| per state var (balance cap)
@@ -32,6 +33,9 @@ class World:
     def __init__(self, registry_path=None, seed=42, era=0, region_mult=0.7,
                  output_dir="output", param_overrides=None, latitude=45.0):
         self.spec = WorldSpec(registry_path)
+        # world-persistent environmental pathogen reservoirs
+        # pathogen_uid -> list[WorldPoint] (bog patches, corpses, rot)
+        self.pathogen_reservoirs: dict = {}
         self.seed = seed
         self.era = era
         self.region_mult = region_mult
@@ -226,7 +230,12 @@ class World:
             "targets": [rt.id],
             "causal_agent_ids": sorted(rt.agents_this_tick),
             "state": {v: round(rt.states[v], 4) for v in rt.states},
+            # hard-coded engine events carry prerequisite tags and are routed
+            # through the event pre-validator (anachronism guard etc.)
+            "prerequisite_tags": ["tick:>=0"],
         }
+        if not filter_world_record(self, record):
+            return  # rejected → debug rejected_events audit only (never log)
         self.events.append(record)
         self.stats["events_fired"] += 1
         if self._event_fh is not None and not self._event_fh.closed:

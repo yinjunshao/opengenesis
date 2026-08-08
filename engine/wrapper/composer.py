@@ -270,10 +270,167 @@ class AgentPromptComposer:
 
         return rebuild(), tokens, report
 
+    # ------------------------------------------------------------------ chat-session split
+    def build_system_prompt(self, seed_traits: SeedTraits) -> str:
+        """The static instruction manual — sent ONCE per agent lifetime as the
+        system message. Seed baselines are fixed at birth; everything else in
+        the template is marked '(see your latest update below)' because the
+        live values arrive each tick in the delta user message.
+        """
+        prompt = self.template
+        prompt = prompt.replace("{{seed_physiology_summary}}",
+                                self._pretty_dict(seed_traits.physiology.model_dump()))
+        prompt = prompt.replace("{{seed_temperament_summary}}",
+                                self._pretty_dict(seed_traits.temperament.model_dump()))
+        prompt = prompt.replace("{{seed_anomalies_summary}}",
+                                ", ".join(a.name for a in seed_traits.congenital_anomalies) or "none")
+        for ph in ("physio_drive_block", "pad_vector_block", "perception_text_block",
+                   "short_term_memory_block", "episodic_memory_block",
+                   "semantic_memory_block", "previous_reflection"):
+            prompt = prompt.replace("{{" + ph + "}}", "(see your latest update below)")
+        return prompt
+
+    def build_delta_user_message(self, *,
+                                 seed_traits: SeedTraits,
+                                 pad_context: str,
+                                 physio_drives: dict[str, float],
+                                 perception_text: str,
+                                 memory_blocks: dict[str, list],
+                                 previous_reflection: str = "",
+                                 corrective_hints: list[str] | None = None,
+                                 truncation_note: str | None = None,
+                                 anti_loop_note: str | None = None) -> str:
+        """Compact per-tick delta message for the chat session.
+
+        Contains ONLY what changed since the last turn: bodily drives, PAD
+        vector, perception, a short-term memory slice, retrieved salient
+        long-term memories, previous reflection, and — only when the prior
+        tick's parse failed — the corrective hint block, plus — only while
+        the last reply was truncated — the truncation correction note.
+
+        Memory blocks are pruned against the token budget the same way the
+        monolithic build() does; prune events land in last_prune_report.
+        """
+        self.last_prune_report = []
+        parts = []
+
+        drives = [
+            f"energy: {physio_drives.get('E', 0):.2f}",
+            f"hydration: {physio_drives.get('Wb', 0):.2f}",
+            f"fatigue: {physio_drives.get('Fg', 0):.2f}",
+            f"body temp: {physio_drives.get('Tb', 0):.1f}\u00b0C",
+            f"wound severity: {physio_drives.get('Wsv', 0):.2f}",
+        ]
+        parts.append("## Current bodily & mental state (objective values)")
+        parts.append("- drives: " + " | ".join(drives))
+        parts.append(f"- PAD mood vector: {pad_context}")
+        parts.append("")
+        parts.append("## What you can perceive right now")
+        parts.append(perception_text.strip())
+        parts.append("")
+        parts.append("## Your memory")
+        st = self._format_short_term(memory_blocks.get("short_term", []))
+        ep = self._format_episodic(memory_blocks.get("episodic", []))
+        sem = self._format_semantic(memory_blocks.get("semantic", []))
+        parts.append("### Short-term immediate past")
+        parts.append(st)
+        parts.append("### Salient long-term memories")
+        parts.append(ep)
+        parts.append("### Consolidated beliefs")
+        parts.append(sem)
+        parts.append("")
+        parts.append("## Reflection from your last thinking cycle")
+        parts.append(previous_reflection or "No prior reflection (first tick or amnesia).")
+        if corrective_hints:
+            parts.append("")
+            parts.append("## Important Corrections (facts about your past you may be mistaken about):")
+            for hint in corrective_hints:
+                parts.append(f"- {hint}")
+        # truncation correction: injected ONLY while the flag is set
+        if truncation_note:
+            parts.append("")
+            parts.append("## Truncation Notice")
+            parts.append(truncation_note)
+        # anti-stuck-loop advisory: injected ONLY when the agent has repeated
+        # the SAME failing action 3+ times — an observational hint, never a
+        # forced behaviour (the agent keeps full choice)
+        if anti_loop_note:
+            parts.append("")
+            parts.append("## Observation")
+            parts.append(anti_loop_note)
+
+        delta = "\n".join(parts).strip()
+
+        # ── token-budget guard: prune memory blocks if the delta itself is huge ──
+        tokens = estimate_tokens(delta)
+        if tokens > self.budget.max_context_budget:
+            delta, tokens, self.last_prune_report = self._prune_delta_to_budget(
+                pad_context, physio_drives, perception_text, memory_blocks,
+                previous_reflection, corrective_hints, truncation_note,
+                anti_loop_note)
+        return delta
+
+    def _prune_delta_to_budget(self, pad_context, physio_drives, perception_text,
+                               memory_blocks, previous_reflection, corrective_hints,
+                               truncation_note=None, anti_loop_note=None):
+        """Iteratively drop lowest-value memory from the delta message."""
+        report: list[dict] = []
+        mem = {k: list(v) for k, v in memory_blocks.items()}
+        budget = self.budget
+
+        def rebuild():
+            blocks = {k: v for k, v in mem.items()}
+            return self.build_delta_user_message(
+                seed_traits=None, pad_context=pad_context, physio_drives=physio_drives,
+                perception_text=perception_text, memory_blocks=blocks,
+                previous_reflection=previous_reflection,
+                corrective_hints=corrective_hints,
+                truncation_note=truncation_note)
+
+        tokens = estimate_tokens(rebuild())
+        while tokens > budget.max_context_budget:
+            pruned = False
+            ep = mem.get("episodic", [])
+            if len(ep) > budget.min_episodic_kept:
+                victim = ep.pop()
+                report.append({"event_type": "memory_prune", "tier": "episodic",
+                               "salience": victim.get("salience"),
+                               "narrative": victim.get("narrative", "")[:80]})
+                pruned = True
+            elif len(mem.get("short_term", [])) > budget.min_short_term_kept:
+                victim = mem["short_term"].pop(0)
+                report.append({"event_type": "memory_prune", "tier": "short_term",
+                               "tick": victim.get("tick"),
+                               "observation": victim.get("observation", "")[:60]})
+                pruned = True
+            elif len(mem.get("semantic", [])) > 1:
+                sem = mem["semantic"]
+                sem.sort(key=lambda s: s.get("confidence", 0.5))
+                victim = sem.pop(0)
+                report.append({"event_type": "memory_prune", "tier": "semantic",
+                               "confidence": victim.get("confidence"),
+                               "fact": victim.get("fact", "")[:80]})
+                pruned = True
+            if not pruned:
+                report.append({"event_type": "memory_prune", "tier": "unavoidable",
+                               "note": "budget still exceeded after all prunable memory dropped"})
+                break
+            tokens = estimate_tokens(rebuild())
+
+        return rebuild(), tokens, report
+
     # ------------------------------------------------------------------ format helpers
     @staticmethod
     def _pretty_dict(d: dict) -> str:
-        return ", ".join(f"{k}: {v:.2f}" for k, v in d.items())
+        parts = []
+        for k, v in d.items():
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                parts.append(f"{k}: {v:.2f}")
+            elif isinstance(v, (list, dict)):
+                parts.append(f"{k}: {len(v)} entries")
+            else:
+                parts.append(f"{k}: {v}")
+        return ", ".join(parts)
 
     @staticmethod
     def _format_short_term(items: list[dict]) -> str:
@@ -282,7 +439,7 @@ class AgentPromptComposer:
         lines = []
         for s in items[-5:]:
             lines.append(f"- tick {s.get('tick', '?')}: {s.get('observation', '')[:60]} → "
-                         f"acted: {s.get('action', '')[:30]} → outcome: {s.get('outcome', '')[:40]}")
+                         f"acted: {s.get('action', '')[:30]} → outcome: {s.get('outcome', '')[:80]}")
         return "\n".join(lines)
 
     @staticmethod

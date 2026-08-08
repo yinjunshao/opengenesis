@@ -1,0 +1,990 @@
+/* OpenGenesis debug canvas — PURE RENDERER (dual projection).
+ *
+ * No simulation logic lives in JavaScript. All ground truth originates from
+ * the backend; this client only:
+ *   1. connects to /ws and applies public-state deltas to a local copy
+ *      (agents, world-objects, structures, projectiles — XYZ float triplets),
+ *   2. renders meters -> pixels with a configurable scale (default 16 px/m),
+ *      sub-pixel drawing allowed, NO grid snapping,
+ *   3. dual projection: orthographic top-down (debug) OR isometric 2.5D with
+ *      a vertical Z offset; depth-sorted draw order puts elevated structures
+ *      and flying craft above the ground terrain,
+ *   4. debug trajectory line overlays for projectiles/rockets,
+ *   5. hover tooltips with public data only — private inventory never
+ *      arrives over the wire, so it can never be rendered here.
+ *
+ * Vision occlusion is intentionally NOT implemented (future feature).
+ */
+
+(() => {
+  "use strict";
+
+  const WORLD_W = 800;   // meters — mirrors engine/spatial/world_map.py
+  const WORLD_H = 600;
+
+  const canvas = document.getElementById("world-canvas");
+  const ctx = canvas.getContext("2d");
+  const scaleSlider = document.getElementById("scale-slider");
+  const scaleLabel = document.getElementById("scale-label");
+  const projSlider = document.getElementById("proj-slider");
+  const projLabel = document.getElementById("proj-label");
+  const zclipSlider = document.getElementById("zclip-slider");
+  const zclipLabel = document.getElementById("zclip-label");
+  const alphaSlider = document.getElementById("alpha-slider");
+  const alphaLabel = document.getElementById("alpha-label");
+  const biomassTint = document.getElementById("biomass-tint");
+  const hazardOverlay = document.getElementById("hazard-overlay");
+  const groupOverlay = document.getElementById("group-overlay");
+  const conflictOverlay = document.getElementById("conflict-overlay");
+  const tradeOverlay = document.getElementById("trade-overlay");
+
+  // ── save / load world (persistence subsystem) ──
+  const saveWorldBtn = document.getElementById("save-world-btn");
+  const loadWorldBtn = document.getElementById("load-world-btn");
+  const saveList = document.getElementById("save-list");
+  if (saveWorldBtn) {
+    saveWorldBtn.addEventListener("click", async () => {
+      try {
+        const res = await fetch("/api/world/save", { method: "POST" });
+        const data = await res.json();
+        setStatus(data.ok ? `saved: ${data.save_id}` : `save failed: ${data.message}`);
+        if (data.ok) refreshSaveList();
+      } catch (e) { console.error("[save]", e); }
+    });
+  }
+  if (loadWorldBtn) {
+    loadWorldBtn.addEventListener("click", async () => {
+      const saveId = saveList.value;
+      if (!saveId) { setStatus("no snapshot selected"); return; }
+      try {
+        const res = await fetch("/api/world/load", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ save_id: saveId }),
+        });
+        const data = await res.json();
+        if (res.ok) { setStatus(data.message); location.reload(); }
+        else { setStatus(`load rejected: ${data.detail || data.message}`); }
+      } catch (e) { console.error("[load]", e); }
+    });
+  }
+  async function refreshSaveList() {
+    try {
+      const res = await fetch("/api/world/saves");
+      const data = await res.json();
+      saveList.innerHTML = "";
+      (data.saves || []).forEach((sid) => {
+        const opt = document.createElement("option");
+        opt.value = sid;
+        opt.textContent = sid;
+        saveList.appendChild(opt);
+      });
+    } catch (e) { /* server not reachable — silent */ }
+  }
+  if (saveList) refreshSaveList();
+
+  // ── human avatar injection (avatar subsystem) ──
+  const avatarSpawnBtn = document.getElementById("avatar-spawn-btn");
+  const avatarDespawnBtn = document.getElementById("avatar-despawn-btn");
+  const avatarKey = document.getElementById("avatar-key");
+  const avatarModel = document.getElementById("avatar-model");
+  const avatarSeed = document.getElementById("avatar-seed");
+  const avatars = new Set();   // human avatar agent ids (from the wire)
+  if (avatarSpawnBtn) {
+    avatarSpawnBtn.addEventListener("click", async () => {
+      try {
+        const res = await fetch("/api/avatar/spawn", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            custom_api_endpoint: avatarKey && avatarKey.value.trim()
+              ? "https://api.openai.com/v1" : "",
+            custom_api_key: (avatarKey && avatarKey.value.trim()) || "",
+            model_identifier: (avatarModel && avatarModel.value.trim()) || "",
+            seed_traits_override: (avatarSeed && avatarSeed.value.trim()) || null,
+          }),
+        });
+        const data = await res.json();
+        setStatus(data.ok
+          ? `avatar spawned: ${data.avatar_agent_id}`
+          : `avatar spawn rejected: ${data.detail || data.message}`);
+      } catch (e) { console.error("[avatar]", e); }
+    });
+  }
+  if (avatarDespawnBtn) {
+    avatarDespawnBtn.addEventListener("click", async () => {
+      const aid = [...avatars].pop();
+      if (!aid) { setStatus("no avatar to despawn"); return; }
+      try {
+        const res = await fetch("/api/avatar/despawn", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ agent_id: aid }),
+        });
+        const data = await res.json();
+        setStatus(data.ok ? data.message
+          : `despawn rejected: ${data.detail || data.message}`);
+      } catch (e) { console.error("[avatar]", e); }
+    });
+  }
+
+  // occlusion mitigation view state (frontend-only; sim semantics untouched)
+  function zClipM() { return parseFloat(zclipSlider.value) || 0; }   // 0 = off
+  function structAlpha() { return (parseInt(alphaSlider.value, 10) || 100) / 100; }
+  const tickCounter = document.getElementById("tick-counter");
+  const statusText = document.getElementById("status-text");
+  const btnStart = document.getElementById("btn-start");
+  const btnStop = document.getElementById("btn-stop");
+  const eventLog = document.getElementById("event-log");
+  const highlightFeed = document.getElementById("highlight-feed");
+  const tooltip = document.getElementById("tooltip");
+
+  // local client-side copy of PUBLIC world state
+  const agents = new Map();    // id -> {x,y,z,equipment,intent,vitals,alive}
+  const objects = new Map();    // uid -> {x, y, z, visual_descriptor}
+  const structures = new Map(); // uid -> {x,y,z,kind,height_m,floors,lean,risk,features,desc}
+  const projectiles = new Map();// uid -> {craft, kind, state, traj:[{x,y,z}]}
+  const terrainChunks = new Map(); // "cx_cy" -> {cx, cy, grid} (8x8 heights)
+  const nativeEntities = new Map(); // uid -> {category, kind, position, size, label}
+  const fauna = new Map();       // fauna_id -> {species, x, y, z, state, count}
+  const hazards = new Map();     // hazard_id -> {kind, x, y, radius, remaining}
+  const groups = new Map();      // group_id -> {bounds, cohesion, tension}
+  const conflicts = new Map();   // conflict_id -> {attacker, defender, status}
+  const trades = new Map();      // proposal_id -> {proposer, target, status}
+  const landmarks = [];         // {name, type, x, y, z, radius}
+  let tick = 0;
+
+  // ── e2e test mode (?e2e=1): expose live state + message hook for the
+  //    canvas_e2e_test.js debug module. No-op in normal operation.
+  const E2E_MODE = new URLSearchParams(location.search).get("e2e") === "1";
+  if (E2E_MODE) {
+    window.__e2e_ctx = {
+      agents, objects, structures, projectiles, terrainChunks,
+      nativeEntities, fauna, landmarks,
+      msgs: [], draws: 0, connected: false, onMessage: null,
+    };
+  }
+  function e2eNotify(msg) {
+    if (E2E_MODE && window.__e2e_ctx) {
+      window.__e2e_ctx.msgs.push(msg);
+      if (window.__e2e_ctx.onMessage) {
+        try { window.__e2e_ctx.onMessage(msg); }
+        catch (e) { console.error("[e2e] onMessage error", e); }
+      }
+    }
+  }
+  let ws = null;
+  let reconnectTimer = null;
+
+  // ---------------------------------------------------------------- ws client
+  function wsUrl() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    return `${proto}://${location.host}/ws`;
+  }
+
+  function connect() {
+    ws = new WebSocket(wsUrl());
+    ws.onopen = () => {
+      setStatus("connected");
+      if (E2E_MODE && window.__e2e_ctx) window.__e2e_ctx.connected = true;
+    };
+    ws.onclose = () => {
+      setStatus("disconnected — retrying");
+      if (!reconnectTimer) {
+        reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); }, 1500);
+      }
+    };
+    ws.onerror = () => ws.close();
+    ws.onmessage = (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      handleMessage(msg);
+    };
+  }
+
+  function handleMessage(msg) {
+    if (msg.tick !== undefined) { tick = msg.tick; tickCounter.textContent = tick; }
+    switch (msg.type) {
+      case "snapshot": applySnapshot(msg); break;
+      case "tick": applyTick(msg); break;
+      case "status": applyStatus(msg); break;
+      case "terrain": applyTerrain(msg); break;
+      case "error": logEvent(`⚠ ${msg.message}`); break;
+    }
+  }
+
+  // ------------------------------------------------------------ state apply
+  function applySnapshot(msg) {
+    landmarks.length = 0;
+    (msg.landmarks || []).forEach((lm) => landmarks.push(lm));
+    agents.clear();
+    (msg.agents || []).forEach((a) => agents.set(a.agent_id, {
+      x: a.position.x, y: a.position.y, z: a.position.z || 0,
+      equipment: a.visible_equipment || {}, intent: a.movement_intent || null,
+      vitals: a.vitals || null, alive: a.alive !== false }));
+    objects.clear();
+    (msg.objects || []).forEach((o) => objects.set(o.uid, {
+      x: o.position.x, y: o.position.y, z: o.position.z || 0,
+      visual_descriptor: o.visual_descriptor }));
+    structures.clear();
+    (msg.structures || []).forEach((s) => structures.set(s.uid, {
+      x: s.position.x, y: s.position.y, z: s.position.z || 0,
+      kind: s.kind, height_m: s.height_m || 1, floors: s.floors || 1,
+      display_name: s.display_name, width_m: s.width_m, depth_m: s.depth_m,
+      lean: s.lean_angle_deg || 0, risk: s.risk_score || 0,
+      features: s.features || [], desc: s.exterior_nl_descriptor }));
+    projectiles.clear();
+    (msg.projectiles || []).forEach((p) => projectiles.set(p.uid, {
+      craft: !!p.craft, kind: p.kind, state: p.state,
+      traj: [{ x: p.position.x, y: p.position.y, z: p.position.z || 0 }] }));
+    terrainChunks.clear();
+    (msg.terrain_chunks || []).forEach((c) =>
+      terrainChunks.set(`${c.cx}_${c.cy}`, c));
+    nativeEntities.clear();
+    (msg.native_entities || []).forEach((n) =>
+      nativeEntities.set(n.uid, n));
+    fauna.clear();
+    (msg.fauna || []).forEach((sp) => (sp.individuals || []).forEach((f) =>
+      fauna.set(f.fauna_id, { species: sp.species, x: f.x, y: f.y, z: 0,
+                              state: f.state, count: sp.count })));
+    (msg.hazards || []).forEach((h) => hazards.set(h.hazard_id, {
+      kind: h.kind, x: h.center.x, y: h.center.y,
+      radius: h.radius_m, remaining: h.remaining_ticks }));
+    groups.clear();
+    (msg.groups || []).forEach((g) => groups.set(g.group_id, g));
+    conflicts.clear();
+    (msg.conflicts || []).forEach((c) => conflicts.set(c.conflict_id, c));
+    trades.clear();
+    (msg.trades || []).forEach((t) => trades.set(t.proposal_id, t));
+    avatars.clear();
+    (msg.avatars || []).forEach((a) => avatars.add(a));
+    resizeCanvas();
+    applyStatus(msg);
+    e2eNotify(msg);
+  }
+
+  function applyTerrain(msg) {
+    // response to our viewport request: merge chunks + native entities
+    (msg.chunks || []).forEach((c) => terrainChunks.set(`${c.cx}_${c.cy}`, c));
+    (msg.native_entities || []).forEach((n) =>
+      nativeEntities.set(n.uid, n));
+  }
+
+  function applyTick(msg) {
+    (msg.agents || []).forEach((a) => agents.set(a.agent_id, {
+      x: a.position.x, y: a.position.y, z: a.position.z || 0,
+      equipment: a.visible_equipment || {}, intent: a.movement_intent || null,
+      vitals: a.vitals || null, alive: a.alive !== false }));
+    (msg.objects || []).forEach((o) => {
+      if (o.action === "remove") objects.delete(o.uid);
+      else objects.set(o.uid, { x: o.position.x, y: o.position.y,
+                                z: o.position.z || 0,
+                                visual_descriptor: o.visual_descriptor });
+    });
+    (msg.structures || []).forEach((s) => {
+      if (s.action === "remove") structures.delete(s.uid);
+      else structures.set(s.uid, {
+        x: s.position.x, y: s.position.y, z: s.position.z || 0,
+        kind: s.kind, height_m: s.height_m || 1, floors: s.floors || 1,
+        display_name: s.display_name, width_m: s.width_m, depth_m: s.depth_m,
+        lean: s.lean_angle_deg || 0, risk: s.risk_score || 0,
+        features: s.features || [], desc: s.exterior_nl_descriptor });
+    });
+    (msg.projectiles || []).forEach((p) => {
+      if (p.action === "remove") { projectiles.delete(p.uid); return; }
+      const cur = projectiles.get(p.uid) ||
+        { craft: !!p.craft, kind: p.kind, state: p.state, traj: [] };
+      cur.kind = p.kind; cur.craft = !!p.craft; cur.state = p.state;
+      cur.traj.push({ x: p.position.x, y: p.position.y, z: p.position.z || 0 });
+      if (cur.traj.length > 250) cur.traj.shift();
+      projectiles.set(p.uid, cur);
+    });
+    (msg.terrain_chunks || []).forEach((c) =>
+      terrainChunks.set(`${c.cx}_${c.cy}`, c));
+    (msg.native_entities || []).forEach((n) => {
+      if (n.action === "remove") nativeEntities.delete(n.uid);
+      else nativeEntities.set(n.uid, n);
+    });
+    (msg.fauna || []).forEach((sp) => (sp.individuals || []).forEach((f) =>
+      fauna.set(f.fauna_id, { species: sp.species, x: f.x, y: f.y, z: 0,
+                              state: f.state, count: sp.count })));
+    (msg.hazards || []).forEach((h) => hazards.set(h.hazard_id, {
+      kind: h.kind, x: h.center.x, y: h.center.y,
+      radius: h.radius_m, remaining: h.remaining_ticks }));
+    (msg.groups || []).forEach((g) => groups.set(g.group_id, g));
+    (msg.conflicts || []).forEach((c) => conflicts.set(c.conflict_id, c));
+    (msg.trades || []).forEach((t) => trades.set(t.proposal_id, t));
+    avatars.clear();
+    (msg.avatars || []).forEach((a) => avatars.add(a));
+    (msg.events || []).forEach(renderEvent);
+    e2eNotify(msg);
+  }
+
+  function applyStatus(msg) {
+    setStatus(msg.status + (msg.message ? ` — ${msg.message}` : ""));
+    const running = msg.status === "running";
+    btnStart.disabled = running;
+    btnStop.disabled = !running;
+  }
+
+  function setStatus(text) { statusText.textContent = text; }
+
+  // ----------------------------------------------------------------- events
+  function renderEvent(ev) {
+    if (ev.event_type === "highlight") {
+      const hl = ev.payload || {};
+      const li = document.createElement("li");
+      li.innerHTML = `<b>${esc(hl.title || "highlight")}</b> ` +
+                     `<span class="blurb">${esc(hl.short_blurb || "")}</span>` +
+                     ` <em>tick ${ev.tick}</em>`;
+      highlightFeed.prepend(li);
+      while (highlightFeed.children.length > 60) highlightFeed.lastChild.remove();
+      return;
+    }
+    let text;
+    if (ev.event_type === "research") {
+      const p = ev.payload || {};
+      text = `[t${ev.tick}] 🔬 ${p.category}: ${p.title} — ${p.summary}`;
+    } else if (ev.event_type === "flight") {
+      const p = ev.payload || {};
+      text = `[t${ev.tick}] 🚀 ${p.object_type} ${p.state}: ` +
+             JSON.stringify(p.summary || {});
+    } else {
+      const narrative = (ev.payload && ev.payload.narrative) || ev.event_type;
+      text = `[t${ev.tick}] ${ev.event_type}: ${narrative}`;
+    }
+    logEvent(text);
+  }
+
+  function logEvent(text) {
+    const li = document.createElement("li");
+    li.textContent = text;
+    eventLog.prepend(li);
+    while (eventLog.children.length > 200) eventLog.lastChild.remove();
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  // ------------------------------------------------------------ projection
+  function scale() { return parseFloat(scaleSlider.value) || 16; }
+  function iso() { return (parseFloat(projSlider.value) || 0) >= 0.5; }
+
+  // height → colour ramp for terrain tiles (meters)
+  function terrainColor(z) {
+    if (z < 2) return "#2f5d8a";        // deep water
+    if (z < 6) return "#7fa08a";        // lowland / beach
+    if (z < 12) return "#5c8a4e";       // green low hills
+    if (z < 20) return "#9c8a5a";       // tan midlands
+    if (z < 30) return "#8a6f4d";       // brown highlands
+    return "#7d7d85";                    // grey rock
+  }
+
+  // surface-material tint overlays (diverse terrain visualisation)
+  function surfaceTint(mat) {
+    switch (mat) {
+      case "deep_water": return "rgba(20,60,140,0.45)";
+      case "shallow_water": return "rgba(60,120,200,0.4)";
+      case "sand": return "rgba(230,215,160,0.55)";
+      case "mud": return "rgba(110,80,50,0.45)";
+      case "quicksand": return "rgba(150,120,70,0.55)";
+      case "bog": return "rgba(50,90,60,0.5)";
+      case "rock": return "rgba(120,120,128,0.4)";
+      default: return null;  // dry_soil — keep height colour
+    }
+  }
+
+  // agent sprite tint by vital deviation (dual-sided homeostat visual cue):
+  // pale yellow = hungry, blue-pale = dehydrated, reddish = over-satiated;
+  // faint green overlay = infected (world-persistent disease).
+  function vitalTint(v, base) {
+    if (!v) return base;
+    const h = v.hunger, t = v.thirst;
+    if ((v.infections || []).length > 0) return "rgba(120,190,110,0.95)";
+    if (h >= 85) return "rgba(210,90,80,0.95)";      // over-satiated red
+    if (h >= 75) return "rgba(230,220,120,0.95)";    // hungry pale yellow
+    if (t >= 75) return "rgba(150,190,230,0.95)";    // dehydrated blue-pale
+    if (h <= 25 || t <= 25) return "rgba(200,200,180,0.95)";  // depleted
+    return base;
+  }
+
+  // world (x,y,z meters) -> canvas px (sub-pixel floats, no snapping)
+  function proj(x, y, z) {
+    const s = scale();
+    if (iso()) {
+      const px = (x - y) * 0.866 * s;
+      const py = (x + y) * 0.5 * s - (z || 0) * 0.35 * s;  // Z vertical offset
+      return { px, py };
+    }
+    return { px: x * s, py: y * s };
+  }
+
+  // depth key for painters algorithm (iso: screen-diagonal-ish ordering)
+  function depthKey(x, y, z) {
+    return iso() ? (x + y) * 0.5 + (z || 0) * 0.35 : y;
+  }
+
+  function resizeCanvas() {
+    canvas.width = Math.round(WORLD_W * scale() * (iso() ? 1.7 : 1));
+    canvas.height = Math.round(WORLD_H * scale() * (iso() ? 1.0 : 1));
+  }
+
+  // ----------------------------------------------------------------- render
+  function draw() {
+    resizeCanvas();
+    const s = scale();
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const cx = iso() ? WORLD_W * s * 0.5 : 0;  // iso origin shift
+
+    ctx.save();
+    ctx.translate(cx, 0);
+
+    // 1. TERRAIN PASS (runs FIRST — height-colour coded tiles from received
+    // chunks; works in both top-down and isometric projection). Only
+    // agent-adjacent chunks are on the wire; lazy generation stays backend-side.
+    terrainChunks.forEach((ch) => {
+      const step = 8;  // meters per grid cell (mirrors backend GRID_STEP)
+      const ox = ch.cx * 64, oy = ch.cy * 64;
+      const grid = ch.grid;
+      const surfs = ch.surfaces;  // per-cell surface metadata (optional)
+      for (let i = 0; i < grid.length - 1; i++) {
+        for (let j = 0; j < grid[i].length - 1; j++) {
+          const z00 = grid[i][j], z10 = grid[i + 1][j];
+          const z01 = grid[i][j + 1], z11 = grid[i + 1][j + 1];
+          const zc = (z00 + z10 + z01 + z11) / 4;
+          ctx.fillStyle = terrainColor(zc);
+          const wx0 = ox + i * step, wy0 = oy + j * step;
+          const wx1 = wx0 + step, wy1 = wy0 + step;
+          const p00 = proj(wx0, wy0, z00), p10 = proj(wx1, wy0, z10);
+          const p01 = proj(wx0, wy1, z01), p11 = proj(wx1, wy1, z11);
+          ctx.beginPath();
+          ctx.moveTo(p00.px, p00.py);
+          ctx.lineTo(p10.px, p10.py);
+          ctx.lineTo(p11.px, p11.py);
+          ctx.lineTo(p01.px, p01.py);
+          ctx.closePath();
+          ctx.fill();
+          // surface-material tint overlay (diverse terrain visualisation)
+          if (surfs) {
+            const mat = surfs[i] && surfs[i][j] ? surfs[i][j].material : null;
+            if (mat) {
+              const tint = surfaceTint(mat);
+              if (tint) {
+                ctx.fillStyle = tint;
+                ctx.fill();
+              }
+            }
+          }
+          ctx.strokeStyle = "rgba(0,0,0,0.06)";
+          ctx.lineWidth = 0.5;
+          ctx.stroke();
+        }
+      }
+      // biomass overlay: optional per-chunk wild-plant tint (flat quad,
+      // no per-pixel work) — green = growth, brown-red = depleted
+      if (biomassTint && biomassTint.checked && typeof ch.biomass === "number") {
+        const x0 = ch.cx * 64, y0 = ch.cy * 64;
+        const p00 = proj(x0, y0, 0), p10 = proj(x0 + 64, y0, 0);
+        const p01 = proj(x0, y0 + 64, 0), p11 = proj(x0 + 64, y0 + 64, 0);
+        const b = ch.biomass;
+        ctx.fillStyle = b <= 2 ? "rgba(170,70,40,0.28)"
+          : `rgba(60,165,70,${0.18 * Math.min(1, b / 50)})`;
+        ctx.beginPath();
+        ctx.moveTo(p00.x, p00.y); ctx.lineTo(p10.x, p10.y);
+        ctx.lineTo(p11.x, p11.y); ctx.lineTo(p01.x, p01.y);
+        ctx.closePath(); ctx.fill();
+      }
+    });
+
+    // 1b. PLACEHOLDER pass: viewport chunks not yet received from the backend
+    // render as semi-transparent hatched tiles — no solid-grey empty void.
+    const vpMinCX = Math.floor(0 / 64), vpMaxCX = Math.ceil(WORLD_W / 64);
+    const vpMinCY = Math.floor(0 / 64), vpMaxCY = Math.ceil(WORLD_H / 64);
+    for (let cx = vpMinCX; cx <= vpMaxCX; cx++) {
+      for (let cy = vpMinCY; cy <= vpMaxCY; cy++) {
+        if (terrainChunks.has(`${cx}_${cy}`)) continue;
+        const p0 = proj(cx * 64, cy * 64, 0);
+        const p1 = proj(cx * 64 + 64, cy * 64, 0);
+        const p2 = proj(cx * 64 + 64, cy * 64 + 64, 0);
+        const p3 = proj(cx * 64, cy * 64 + 64, 0);
+        ctx.beginPath();
+        ctx.moveTo(p0.px, p0.py); ctx.lineTo(p1.px, p1.py);
+        ctx.lineTo(p2.px, p2.py); ctx.lineTo(p3.px, p3.py);
+        ctx.closePath();
+        ctx.fillStyle = "rgba(180,185,195,0.35)";
+        ctx.fill();
+        // hatch pattern
+        ctx.strokeStyle = "rgba(140,145,155,0.5)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let hx = cx * 64 + 6; hx < cx * 64 + 64; hx += 12) {
+          const a = proj(hx, cy * 64, 0), b = proj(hx, cy * 64 + 64, 0);
+          ctx.moveTo(a.px, a.py); ctx.lineTo(b.px, b.py);
+        }
+        ctx.stroke();
+      }
+    }
+
+    // 1c. NATIVE ENTITY sprites (vegetation / deposits / wildlife herds)
+    nativeEntities.forEach((n) => {
+      if (zClipM() > 0 && (n.position.z || 0) > zClipM()) return;
+      const p = proj(n.position.x, n.position.y, n.position.z || 0);
+      if (n.category === "vegetation") {
+        ctx.fillStyle = "#3e7d3a";
+        for (let k = 0; k < 3; k++) {
+          ctx.beginPath();
+          ctx.arc(p.px + k * 3 - 3, p.py - 2 + (k % 2) * 2, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (n.category === "deposit") {
+        ctx.fillStyle = "#8b8b93";
+        ctx.beginPath();
+        ctx.moveTo(p.px, p.py - 4); ctx.lineTo(p.px + 4, p.py);
+        ctx.lineTo(p.px, p.py + 4); ctx.lineTo(p.px - 4, p.py);
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = "#555"; ctx.lineWidth = 0.6; ctx.stroke();
+      } else {  // herd
+        ctx.fillStyle = n.kind.includes("wolf") ? "#5d5d68" : "#9a6b3f";
+        for (let k = 0; k < Math.min(4, Math.ceil((n.size || 2) / 2)); k++) {
+          ctx.beginPath();
+          ctx.arc(p.px + k * 4 - 6, p.py - 1 + (k % 2) * 3, 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    });
+
+    // 2. ground grid overlay (iso mode)
+    if (iso()) {
+      ctx.strokeStyle = "rgba(0,0,0,0.08)";
+      ctx.lineWidth = 1;
+      for (let gx = 0; gx <= WORLD_W; gx += 64) {
+        const a = proj(gx, 0, 0), b = proj(gx, WORLD_H, 0);
+        ctx.beginPath(); ctx.moveTo(a.px, a.py); ctx.lineTo(b.px, b.py); ctx.stroke();
+      }
+      for (let gy = 0; gy <= WORLD_H; gy += 64) {
+        const a = proj(0, gy, 0), b = proj(WORLD_W, gy, 0);
+        ctx.beginPath(); ctx.moveTo(a.px, a.py); ctx.lineTo(b.px, b.py); ctx.stroke();
+      }
+    }
+
+    // 1f. CONFLICT overlay: faint zone circles at the contested midpoint
+    if (conflictOverlay && conflictOverlay.checked) {
+      conflicts.forEach((c, cid) => {
+        if (c.status !== "active") return;
+        const ga = groups.get(c.attacker_group_id);
+        const gb = groups.get(c.defender_group_id);
+        if (!ga || !gb || !ga.territory_bounds || !gb.territory_bounds) return;
+        const ba = ga.territory_bounds, bb = gb.territory_bounds;
+        const cx = (ba.xmin + ba.xmax + bb.xmin + bb.xmax) / 4;
+        const cy = (ba.ymin + ba.ymax + bb.ymin + bb.ymax) / 4;
+        const rx = (Math.max(ba.xmax, bb.xmax) - Math.min(ba.xmin, bb.xmin)) / 2;
+        const ry = (Math.max(ba.ymax, bb.ymax) - Math.min(ba.ymin, bb.ymin)) / 2;
+        const p = proj(cx, cy, 0);
+        const rr = Math.hypot(rx, ry) * scale();
+        ctx.beginPath();
+        ctx.arc(p.px, p.py, Math.max(2, rr), 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(210,60,50,0.10)";
+        ctx.fill();
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = "rgba(210,60,50,0.5)";
+        ctx.stroke();
+        ctx.fillStyle = "rgba(210,60,50,0.8)";
+        ctx.font = "10px monospace";
+        ctx.fillText(`${cid}: ${c.attacker_group_id} vs ${c.defender_group_id}`,
+                     p.px + 3, p.py - 3);
+      });
+    }
+    // 1g. TRADE overlay: faint links between trading partners
+    if (tradeOverlay && tradeOverlay.checked) {
+      trades.forEach((t, tid) => {
+        if (t.status !== "pending") return;
+        const pa = agents.get(t.proposer_agent_id);
+        const ta = agents.get(t.target_agent_id);
+        if (!pa || !ta) return;
+        const p1 = proj(pa.x, pa.y, pa.z || 0);
+        const p2 = proj(ta.x, ta.y, ta.z || 0);
+        ctx.beginPath();
+        ctx.moveTo(p1.px, p1.py);
+        ctx.lineTo(p2.px, p2.py);
+        ctx.strokeStyle = "rgba(90,200,120,0.35)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = "rgba(90,200,120,0.8)";
+        ctx.font = "9px monospace";
+        ctx.fillText(`⇄ ${t.proposer_agent_id}↔${t.target_agent_id}`,
+                     (p1.px + p2.px) / 2, (p1.py + p2.py) / 2 - 3);
+      });
+    }
+    // depth-sorted drawables: landmarks -> structures -> objects -> agents ->
+    // projectiles, ordered by depthKey (elevated things draw above ground)
+    const drawables = [];
+    // 1e. SOCIAL-GROUP overlay: faint territory bounding boxes
+    if (groupOverlay && groupOverlay.checked) {
+      groups.forEach((g, gid) => {
+        const b = g.territory_bounds;
+        if (!b) return;
+        const p00 = proj(b.xmin, b.ymin, 0);
+        const p11 = proj(b.xmax, b.ymax, 0);
+        ctx.beginPath();
+        ctx.rect(p00.px, p00.py, p11.px - p00.px, p11.py - p00.py);
+        ctx.strokeStyle = `rgba(150,110,220,${0.35 + 0.4 * (g.cohesion || 0.5)})`;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = "rgba(150,110,220,0.5)";
+        ctx.font = "10px monospace";
+        ctx.fillText(`${gid} (${g.member_count || 0})`, p00.px + 2, p00.py - 3);
+      });
+    }
+    // 1d. WEATHER-HAZARD overlay: flat translucent circles (no particles)
+    if (hazardOverlay && hazardOverlay.checked) {
+      hazards.forEach((h) => {
+        const p = proj(h.x, h.y, 0);
+        const r = h.radius * scale();  // metres -> px (scale() = px/m)
+        if (r < 1) return;
+        const col = h.kind === "wildfire" ? "255,140,60"
+          : h.kind === "flood" ? "70,150,230"
+          : "190,210,255";
+        ctx.beginPath();
+        ctx.arc(p.px, p.py, Math.max(2, r), 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${col},0.14)`;
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = `rgba(${col},0.35)`;
+        ctx.stroke();
+      });
+    }
+    // 1d. FAUNA sprites (state-machine wildlife: rabbit/fox/raven)
+    fauna.forEach((f, fid) => {
+      const p = proj(f.x, f.y, f.z || 0);
+      const col = f.species === "fox" ? "#c86a2e"
+        : f.species === "raven" ? "#3b3b42" : "#9a7b4f";
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(p.px, p.py, f.species === "fox" ? 4 : 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      if (f.species === "fox") {  // predator gets a visible tag
+        ctx.fillStyle = "#c86a2e"; ctx.font = "8px sans-serif";
+        ctx.fillText("✶", p.px + 3, p.py - 3);
+      }
+      if (f.state === "dead") {
+        ctx.fillStyle = "#999"; ctx.font = "9px sans-serif";
+        ctx.fillText("✝", p.px - 3, p.py - 5);
+      }
+    });
+    landmarks.forEach((lm) => drawables.push({
+      depth: depthKey(lm.x, lm.y, 0), draw: () => {
+        const c = proj(lm.x, lm.y, 0);
+        ctx.beginPath();
+        ctx.arc(c.px, c.py, lm.radius * s * (iso() ? 0.9 : 1), 0, Math.PI * 2);
+        ctx.fillStyle = lm.type === "water" ? "rgba(70,140,210,0.35)"
+          : lm.type === "forest" ? "rgba(40,120,60,0.35)"
+          : lm.type === "hill" ? "rgba(160,140,90,0.35)"
+          : "rgba(150,190,90,0.25)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(0,0,0,0.25)"; ctx.stroke();
+        ctx.fillStyle = "#556"; ctx.font = "11px sans-serif";
+        ctx.fillText(lm.name, c.px + 4, c.py + 4);
+      } }));
+
+    structures.forEach((st) => {
+      // OCCLUSION MITIGATION (frontend-only, Project Zomboid-style):
+      // Z-clip slices the sprite at the clip height so higher layers don't
+      // hide what's behind/inside; opacity fades the whole sprite.
+      const clip = zClipM();
+      const visH = clip > 0 ? Math.max(0, Math.min(st.height_m, clip - st.z)) : st.height_m;
+      if (visH <= 0.01) return;  // fully clipped away
+      const alpha = structAlpha();
+      drawables.push({
+        depth: depthKey(st.x, st.y, visH / 2), draw: () => {
+          const base = proj(st.x, st.y, st.z);
+          const top = proj(st.x, st.y, st.z + visH);
+          // simplified bounding-volume sprite (no hole/slant geometry — the
+          // semantic parameters are rendered as TEXT annotations only)
+          if (iso()) {
+            ctx.fillStyle = `rgba(120,110,95,${0.9 * alpha})`;
+            ctx.fillRect(base.px - 3, top.py, 6, base.py - top.py);
+            ctx.fillStyle = st.kind === "tower" ? "#8d6e63" : "#a1887f";
+            ctx.fillRect(base.px - 6, base.py - 4, 12, 4);  // footprint
+            ctx.fillStyle = "#6d4c41";
+            ctx.fillRect(base.px - 3, top.py - 4, 6, 4);    // roof
+          } else {
+            ctx.fillStyle = `rgba(141,110,99,${0.9 * alpha})`;
+            ctx.fillRect(base.px - 5, base.py - 5, 10, 10);
+            ctx.strokeStyle = `rgba(93,64,55,${alpha})`;
+            ctx.strokeRect(base.px - 5, base.py - 5, 10, 10);
+          }
+          // semantic annotation overlay: lean / risk / features (no mesh)
+          const annots = [];
+          if (st.lean > 3) annots.push(`lean ${st.lean.toFixed(0)}°`);
+          if (st.risk > 0.3) annots.push(`risk ${st.risk.toFixed(2)}`);
+          if (st.features && st.features.length) {
+            const kinds = {};
+            st.features.forEach((f) => { kinds[f.kind] = (kinds[f.kind] || 0) + 1; });
+            annots.push(Object.entries(kinds).map(([k, n]) => `${n} ${k}${n > 1 ? "s" : ""}`).join(","));
+          }
+          ctx.fillStyle = `rgba(93,64,55,${alpha})`; ctx.font = "10px sans-serif";
+          ctx.fillText(`▲${st.floors}f`, base.px + 7, top.py + 2);
+          if (annots.length) {
+            ctx.fillStyle = `rgba(93,64,55,${0.85 * alpha})`;
+            ctx.fillText(annots.join(" "), base.px + 7, top.py + 14);
+          }
+        } });
+    });
+
+    objects.forEach((o) => drawables.push({
+      depth: depthKey(o.x, o.y, 0), draw: () => {
+        const p = proj(o.x, o.y, o.z);
+        ctx.fillStyle = "#8a5a2b";
+        ctx.fillRect(p.px - 2.5, p.py - 2.5, 5, 5);
+        ctx.strokeStyle = "rgba(0,0,0,0.4)";
+        ctx.strokeRect(p.px - 2.5, p.py - 2.5, 5, 5);
+      } }));
+
+    const palette = ["#d9534f", "#5cb85c", "#337ab7", "#f0ad4e", "#9b59b6"];
+    let i = 0;
+    agents.forEach((a, id) => {
+      if (zClipM() > 0 && a.z > zClipM()) return;
+      drawables.push({
+      depth: depthKey(a.x, a.y, a.z), draw: () => {
+        const p = proj(a.x, a.y, a.z);
+        const color = a.alive ? vitalTint(a.vitals, palette[i++ % palette.length])
+                              : "#555";
+        ctx.beginPath();
+        ctx.arc(p.px, p.py, 5, 0, Math.PI * 2);
+        ctx.fillStyle = color; ctx.fill();
+        if (!a.alive) { ctx.fillStyle = "#999"; ctx.fillText("✝", p.px - 3, p.py - 6); }
+        // human avatar marker: flat gold ring, purely cosmetic
+        if (avatars.has(id)) {
+          ctx.beginPath();
+          ctx.arc(p.px, p.py, 8.5, 0, Math.PI * 2);
+          ctx.strokeStyle = "rgba(230,190,60,0.85)"; ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+        ctx.strokeStyle = "#222"; ctx.lineWidth = 1; ctx.stroke();
+        ctx.fillStyle = "#333"; ctx.font = "10px sans-serif";
+        ctx.fillText(id, p.px + 7, p.py + 3);
+      } });
+    });
+
+    // trajectory overlays + flight craft
+    projectiles.forEach((pj) => {
+      if (zClipM() > 0 && pj.position.z > zClipM()) return;
+      if (pj.traj.length > 1) {
+        ctx.beginPath();
+        pj.traj.forEach((pt, idx) => {
+          const p = proj(pt.x, pt.y, pt.z);
+          if (idx === 0) ctx.moveTo(p.px, p.py);
+          else ctx.lineTo(p.px, p.py);
+        });
+        ctx.strokeStyle = pj.craft ? "rgba(255,120,40,0.55)" : "rgba(255,200,60,0.5)";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+      drawables.push({
+        depth: depthKey(0, 0, 1e6), // always on top
+        draw: () => {
+          const last = pj.traj[pj.traj.length - 1] || { x: 0, y: 0, z: 0 };
+          const p = proj(last.x, last.y, last.z);
+          ctx.beginPath();
+          ctx.arc(p.px, p.py, pj.craft ? 4 : 2.5, 0, Math.PI * 2);
+          ctx.fillStyle = pj.craft ? "#ff7a1a" : "#ffd54f";
+          ctx.fill();
+          ctx.strokeStyle = "#222"; ctx.lineWidth = 0.8; ctx.stroke();
+        } });
+    });
+
+    drawables.sort((a, b) => a.depth - b.depth);
+    drawables.forEach((d) => d.draw());
+    ctx.restore();
+    if (E2E_MODE && window.__e2e_ctx) window.__e2e_ctx.draws++;
+  }
+
+  // --------------------------------------------------------------- tooltip
+  canvas.addEventListener("mousemove", (ev) => {
+    const s = scale();
+    const rect = canvas.getBoundingClientRect();
+    const mx = (ev.clientX - rect.left) * (canvas.width / rect.width);
+    const my = (ev.clientY - rect.top) * (canvas.height / rect.height);
+    // unproject (iso-aware)
+    let wx, wy;
+    if (iso()) {
+      const cx = WORLD_W * s * 0.5;
+      const px = mx - cx, py = my;
+      wy = (py / (0.5 * s) + px / (0.866 * s)) / 2;
+      wx = (py / (0.5 * s) - px / (0.866 * s)) / 2;
+    } else {
+      wx = mx / s; wy = my / s;
+    }
+    let hit = null;
+    agents.forEach((a, id) => {
+      const d = Math.hypot(a.x - wx, a.y - wy);
+      if (d <= 7 / s && (!hit || d < hit.d)) hit = { id, a, d };
+    });
+    if (!hit) {
+      structures.forEach((st, uid) => {
+        const d = Math.hypot(st.x - wx, st.y - wy);
+        if (d <= 8 / s && (!hit || d < hit.d)) hit = { id: uid, st, d };
+      });
+    }
+    if (!hit) {
+      nativeEntities.forEach((n, uid) => {
+        const d = Math.hypot(n.position.x - wx, n.position.y - wy);
+        if (d <= 6 / s && (!hit || d < hit.d)) hit = { id: uid, n, d };
+      });
+    }
+    if (!hit) {
+      fauna.forEach((f, fid) => {
+        const d = Math.hypot(f.x - wx, f.y - wy);
+        if (d <= 5 / s && (!hit || d < hit.d)) hit = { id: fid, f, d };
+      });
+    }
+    if (hit) {
+      let html;
+      if (hit.f) {
+        html = `<b>${esc(hit.f.species)}</b> (wildlife)<br>` +
+               `state: ${esc(hit.f.state)}` +
+               (hit.f.count > 1 ? `<br>${hit.f.count} in this region` : "");
+        const bySpecies = {};
+        fauna.forEach((f) => { bySpecies[f.species] = (bySpecies[f.species] || 0) + 1; });
+        const summary = Object.entries(bySpecies)
+          .map(([sp, c]) => `${sp}×${c}`).join(", ");
+        if (summary) html += `<br><span style="font-size:10px">local fauna: ${esc(summary)}</span>`;
+      } else if (hit.n) {
+        html = `<b>${esc(hit.n.label || hit.n.kind)}</b><br>` +
+               `${esc(hit.n.category)} — ${esc(hit.n.kind)}` +
+               (hit.n.size ? `<br>size/quantity: ${hit.n.size}` : "");
+      } else if (hit.st) {
+        const feats = (hit.st.features || [])
+          .map((f) => `${f.kind} ${f.width}m×${f.height}m @z${f.position && f.position.z}`)
+          .join(", ") || "(none)";
+        html = `<b>${esc(hit.st.display_name || hit.st.kind)}</b><br>` +
+               `${hit.st.floors} floors, ${hit.st.height_m.toFixed(1)} m tall<br>` +
+               `dims ${hit.st.width_m || 2}m × ${hit.st.depth_m || 2}m<br>` +
+               `lean ${hit.st.lean.toFixed(1)}°, risk ${hit.st.risk.toFixed(2)}<br>` +
+               `features: ${esc(feats)}`;
+      } else if (hit.a) {
+        const equip = Object.entries(hit.a.equipment)
+          .map(([slot, kind]) => `${slot}: ${kind}`).join(", ") || "(none)";
+        html = `<b>${esc(hit.id)}</b><br>` +
+               `pos ${hit.a.x.toFixed(1)}, ${hit.a.y.toFixed(1)}, ${hit.a.z.toFixed(1)} m<br>` +
+               `equipment: ${esc(equip)}<br>` +
+               `intent: ${esc(hit.a.intent || "none")}`;
+        const v = hit.a.vitals;
+        if (v) {
+          html += `<br><span style="font-size:10px">` +
+            `hunger ${v.hunger} · thirst ${v.thirst}<br>` +
+            `sleep ${v.sleep_debt} · temp ${v.body_temp_index}<br>` +
+            `nutrients ${v.nutrient_balance} · immune ${v.immune_resilience}<br>` +
+            `injury ${v.cumulative_injury}` +
+            (hit.a.alive ? "" : " · ☠ DEAD") + `</span>`;
+          if ((v.infections || []).length > 0) {
+            html += `<br><span style="color:#3f8f3f">sick: ` +
+              esc((v.infections || []).join(", ")) + `</span>`;
+          }
+          const rec = Object.entries(v.recovered || {})
+            .map(([p, im]) => `${p} ${Math.round(im * 100)}%`).join(", ");
+          if (rec) {
+            html += `<br><span style="font-size:10px">immunity: ${esc(rec)}</span>`;
+          }
+        }
+      }
+      tooltip.innerHTML = html;
+      tooltip.classList.remove("hidden");
+      tooltip.style.left = `${ev.clientX - rect.left + 12}px`;
+      tooltip.style.top = `${ev.clientY - rect.top + 12}px`;
+    } else {
+      // no entity under the cursor → show the terrain surface material
+      const cell = surfaceAtWorld(wx, wy);
+      if (cell) {
+        const p = cell.props || {};
+        tooltip.innerHTML =
+          `<b>${esc(cell.material)}</b><br>` +
+          `elev ${cell.elevation.toFixed(1)} m · depth ${cell.depth.toFixed(2)} m<br>` +
+          `drainage ${p.drainage} · viscosity ${p.viscosity} · ` +
+          `sink ${p.sink_risk}`;
+        tooltip.classList.remove("hidden");
+        tooltip.style.left = `${ev.clientX - rect.left + 12}px`;
+        tooltip.style.top = `${ev.clientY - rect.top + 12}px`;
+      } else {
+        tooltip.classList.add("hidden");
+      }
+    }
+  });
+
+  // surface material under world coords (from received chunk metadata)
+  function surfaceAtWorld(wx, wy) {
+    const cx = Math.floor(wx / 64), cy = Math.floor(wy / 64);
+    const ch = terrainChunks.get(`${cx}_${cy}`);
+    if (!ch || !ch.surfaces) return null;
+    const i = Math.min(7, Math.max(0, Math.floor((wx - cx * 64) / 8)));
+    const j = Math.min(7, Math.max(0, Math.floor((wy - cy * 64) / 8)));
+    return (ch.surfaces[i] && ch.surfaces[i][j]) || null;
+  }
+
+  canvas.addEventListener("mouseleave", () => tooltip.classList.add("hidden"));
+
+  // ---------------------------------------------------------------- controls
+  btnStart.addEventListener("click", async () => {
+    btnStart.disabled = true;
+    setStatus("starting…");
+    try {
+      const r = await fetch("/api/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ticks_limit: 1440, use_llm_orchestrator: false,
+                               dump_llm_transcripts: false }),
+      });
+      const j = await r.json();
+      if (!j.ok) { setStatus("start failed: " + (j.detail || j.message)); btnStart.disabled = false; }
+    } catch (e) {
+      setStatus("start failed: " + e.message);
+      btnStart.disabled = false;
+    }
+  });
+
+  btnStop.addEventListener("click", () => fetch("/api/stop", { method: "POST" }));
+
+  scaleSlider.addEventListener("input", () => {
+    scaleLabel.textContent = `${scaleSlider.value} px/m`;
+    draw();
+  });
+
+  projSlider.addEventListener("input", () => {
+    projLabel.textContent = (parseFloat(projSlider.value) || 0) >= 0.5
+      ? "isometric" : "top-down";
+    resizeCanvas();
+  });
+  zclipSlider.addEventListener("input", () => {
+    const v = parseFloat(zclipSlider.value) || 0;
+    zclipLabel.textContent = v > 0 ? `${v.toFixed(1)} m` : "off";
+  });
+  alphaSlider.addEventListener("input", () => {
+    alphaLabel.textContent = `${alphaSlider.value}%`;
+  });
+
+  // ------------------------------------------------------------- viewport
+  // Tell the backend which world area the camera shows, so terrain loads for
+  // the viewed region (even when the simulation is stopped). Sent on connect,
+  // on scale change, and periodically.
+  function sendViewport() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({
+      type: "viewport",
+      bounds: { minX: 0, maxX: WORLD_W, minY: 0, maxY: WORLD_H },
+    }));
+  }
+
+  // ------------------------------------------------------------------ loop
+  function loop() {
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  resizeCanvas();
+  loop();
+  connect();
+  setInterval(sendViewport, 2500);
+  scaleSlider.addEventListener("input", sendViewport);
+})();

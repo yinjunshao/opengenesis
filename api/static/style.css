@@ -1,0 +1,110 @@
+/* OpenGenesis debug canvas — minimal development styling */
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
+  background: #f4f4f6;
+  color: #222;
+}
+
+header {
+  padding: 8px 14px;
+  background: #1f2430;
+  color: #eee;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+
+.controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+
+button {
+  font: inherit;
+  padding: 4px 12px;
+  border: 1px solid #555;
+  border-radius: 4px;
+  background: #3a4256;
+  color: #eee;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: #4a5470; }
+button:disabled { opacity: 0.45; cursor: default; }
+
+.status { color: #9fd39f; }
+.tick { color: #e8c56b; }
+
+main {
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  align-items: flex-start;
+}
+
+.canvas-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  overflow: auto;
+  max-height: 88vh;
+  background: #dde3ea;
+  border: 1px solid #bbb;
+}
+
+#world-canvas { display: block; }
+
+.tooltip {
+  position: absolute;
+  pointer-events: none;
+  background: rgba(20, 24, 34, 0.92);
+  color: #eee;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+  z-index: 10;
+}
+.hidden { display: none; }
+
+.panels {
+  flex: 0 0 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.panel {
+  background: #fff;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  padding: 8px 10px;
+  max-height: 42vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel h2 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase;
+            color: #666; letter-spacing: 0.05em; }
+
+.log {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  font-size: 12px;
+}
+
+.log li {
+  padding: 3px 4px;
+  border-bottom: 1px solid #f0f0f2;
+  word-break: break-word;
+}
+
+.log li em { color: #888; font-size: 11px; }
+
+.log.highlights li { background: #fffbe9; }
+.log.highlights .blurb { color: #555; }

@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Runtime output / artifacts (never commit sim state dumps)
+engine/output/
+api/output/
+output/
+saves/
+*.log
+
+# Secrets — never commit credentials
+.env
+*.env
+!*.env.example
+api_keys*
+*_token/
+
+# Local tooling / scratch
+hermes-verify-*.py
+.DS_Store
+Thumbs.db
