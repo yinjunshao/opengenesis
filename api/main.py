@@ -25,7 +25,7 @@ for _p in (_ENGINE, os.path.join(_ENGINE, "wrapper")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -77,6 +77,29 @@ async def lifespan(app: FastAPI):
     _broadcast_queue = asyncio.Queue()
     worker.bind_loop(asyncio.get_running_loop(), _broadcast_queue)
     task = asyncio.create_task(_broadcaster())
+    # ── persistent always-on world: auto-boot on server startup ──
+    # Optional boot-from-snapshot via BOOT_FROM_SNAPSHOT=<path.json.gz>;
+    # otherwise a fresh primordial world (no intelligent agents yet — the
+    # tick loop marches forward immediately, independent of user presence).
+    try:
+        boot_snapshot = os.environ.get("BOOT_FROM_SNAPSHOT", "").strip()
+        if boot_snapshot and os.path.isfile(boot_snapshot):
+            ok, msg = worker.load_world_path(boot_snapshot)
+            if not ok:
+                print(f"[boot] BOOT_FROM_SNAPSHOT load failed: {msg}")
+        persistent_cfg = {
+            "ticks_limit": int(os.environ.get("OPENGENESIS_PERSISTENT_TICKS",
+                                              "2000000")),
+            "world_seed": int(os.environ.get("OPENGENESIS_WORLD_SEED", "7")),
+            "tick_delay_ms": 0,
+            "model": "",
+        }
+        worker.start_simulation(persistent_cfg)
+        print("[boot] persistent simulation started"
+              + (f" from snapshot {boot_snapshot}" if boot_snapshot else
+                 " (primordial world)"))
+    except Exception as e:  # noqa: BLE001 — server must stay up regardless
+        print(f"[boot] auto-boot failed: {e}")
     yield
     # graceful shutdown: stop the background simulation worker first
     worker.stop_simulation()
@@ -100,6 +123,10 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 # ------------------------------------------------------------------ REST
+# PUBLIC read-only surface: status / snapshot / report / world save listing.
+# Simulation start/stop/reset/load are ADMIN-ONLY (password-guarded) — the
+# world is persistent and always-on; users only join in and spawn agents.
+
 @app.get("/api/status")
 async def api_status() -> StatusMessage:
     return StatusMessage(status=worker.status, tick=worker.tick,
@@ -116,9 +143,34 @@ async def api_snapshot() -> dict:
     return worker.snapshot_message()
 
 
-@app.post("/api/start", response_model=StartResponse)
-async def api_start(req: StartRequest) -> StartResponse:
-    config = {
+@app.post("/api/world/save")
+async def api_world_save() -> dict:
+    """Serialize the current world + pool to a compressed snapshot file."""
+    ok, message, save_id = worker.save_world()
+    return {"ok": ok, "message": message, "save_id": save_id}
+
+
+@app.get("/api/world/saves")
+async def api_world_saves() -> dict:
+    """Available snapshot identifiers (newest first) for the load picker."""
+    return {"saves": worker.list_saves()}
+
+
+# ------------------------------------------------------------ admin routes
+# Password-guarded via X-Admin-Secret (env OPENGENESIS_ADMIN_SECRET; dev
+# default). Never surfaced on the main-site UI — admin.html only.
+
+def _admin_secret() -> str:
+    return os.environ.get("OPENGENESIS_ADMIN_SECRET", "dev-admin-secret")
+
+
+def _require_admin(request) -> None:
+    if request.headers.get("X-Admin-Secret", "") != _admin_secret():
+        raise HTTPException(status_code=403, detail="admin secret required")
+
+
+def _start_config(req: StartRequest) -> dict:
+    return {
         "model": req.model or "",
         "ticks_limit": req.ticks_limit,
         "use_llm_orchestrator": req.use_llm_orchestrator,
@@ -132,41 +184,42 @@ async def api_start(req: StartRequest) -> StartResponse:
         "orc_max_context_tokens": req.orc_max_context_tokens,
         "world_seed": req.world_seed,
     }
-    ok, message = worker.start_simulation(config)
+
+
+@app.post("/api/admin/sim/start", response_model=StartResponse)
+async def api_admin_sim_start(request: Request, req: StartRequest) -> StartResponse:
+    _require_admin(request)
+    ok, message = worker.start_simulation(_start_config(req))
     if not ok:
         raise HTTPException(status_code=409, detail=message)
     return StartResponse(ok=True, message=message)
 
 
-@app.post("/api/stop", response_model=StartResponse)
-async def api_stop() -> StartResponse:
+@app.post("/api/admin/sim/stop", response_model=StartResponse)
+async def api_admin_sim_stop(request: Request) -> StartResponse:
+    _require_admin(request)
     worker.stop_simulation()
     return StartResponse(ok=True, message="stop requested")
 
 
-@app.post("/api/world/save")
-async def api_world_save() -> dict:
-    """Serialize the current world + pool to a compressed snapshot file."""
-    ok, message, save_id = worker.save_world()
-    return {"ok": ok, "message": message, "save_id": save_id}
+@app.post("/api/admin/sim/reset", response_model=StartResponse)
+async def api_admin_sim_reset(request: Request, req: StartRequest) -> StartResponse:
+    """Stop + bootstrap a fresh primordial world (clears staged snapshots)."""
+    _require_admin(request)
+    ok, message = worker.admin_reset(_start_config(req))
+    if not ok:
+        raise HTTPException(status_code=409, detail=message)
+    return StartResponse(ok=True, message=message)
 
 
-@app.post("/api/world/load")
-async def api_world_load(req: WorldLoadRequest) -> dict:
-    """Reset the simulation and load a snapshot (rejected while running)."""
+@app.post("/api/admin/world/load")
+async def api_admin_world_load(request: Request, req: WorldLoadRequest) -> dict:
+    """Restore a historical checkpoint (admin-only world reset)."""
+    _require_admin(request)
     ok, message = worker.load_world(req.save_id)
     if not ok:
-        running = worker.is_running()
-        raise HTTPException(
-            status_code=409 if running else 404,
-            detail=message)
+        raise HTTPException(status_code=404, detail=message)
     return {"ok": True, "message": message}
-
-
-@app.get("/api/world/saves")
-async def api_world_saves() -> dict:
-    """Available snapshot identifiers (newest first) for the load picker."""
-    return {"saves": worker.list_saves()}
 
 
 class AvatarSpawnRequest(BaseModel):
@@ -176,6 +229,7 @@ class AvatarSpawnRequest(BaseModel):
     custom_api_key: str = ""
     model_identifier: str = ""
     seed_traits_override: str | None = None
+    spawn_position: dict | None = None   # {"x","y"} world metres (camera center)
 
 
 class AvatarDespawnRequest(BaseModel):
@@ -230,6 +284,7 @@ async def ws_endpoint(ws: WebSocket) -> None:
     # compatible default for existing clients / e2e harness)
     ws.state.og_chunks = None
     ws.state.og_last_vp = 0.0
+    ws.state.og_user_id = None
     try:
         # full public snapshot first, then only incremental deltas
         await ws.send_json(worker.snapshot_message())
@@ -240,8 +295,9 @@ async def ws_endpoint(ws: WebSocket) -> None:
         while True:
             text = await ws.receive_text()
             # client → server channel: viewport camera bounds (terrain load
-            # for areas the user scrolls to, even when the sim is stopped)
-            # and chunk-subscription control for spatial streaming
+            # for areas the user scrolls to, even when the sim is stopped),
+            # chunk-subscription control, and session auth (always-on world:
+            # a user's avatars resume LLM inference while they are connected)
             try:
                 msg = json.loads(text)
             except json.JSONDecodeError:
@@ -249,6 +305,13 @@ async def ws_endpoint(ws: WebSocket) -> None:
             if not isinstance(msg, dict):
                 continue
             mtype = msg.get("type")
+            if mtype == "auth" and msg.get("token"):
+                from api.auth.user_store import get_store
+                user = get_store().validate_session(msg["token"])
+                if user is not None:
+                    ws.state.og_user_id = user["id"]
+                    worker.set_user_connected(user["id"], True)
+                continue
             if mtype == "subscribe" and msg.get("full"):
                 ws.state.og_chunks = None   # debug: full world
                 continue
@@ -267,6 +330,9 @@ async def ws_endpoint(ws: WebSocket) -> None:
         pass
     finally:
         clients.discard(ws)
+        # owner session gone → owned avatars go dormant (no LLM calls)
+        if ws.state.og_user_id is not None:
+            worker.set_user_connected(ws.state.og_user_id, False)
 
 
 # ────────────────────────────────────────────────────────────────────────────

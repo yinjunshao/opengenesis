@@ -48,13 +48,25 @@ main {
 .canvas-wrap {
   position: relative;
   flex: 1 1 auto;
-  overflow: auto;
+  overflow: hidden;   /* the camera pans the world — no container scroll */
   max-height: 88vh;
   background: #dde3ea;
   border: 1px solid #bbb;
 }
 
-#world-canvas { display: block; }
+#world-canvas { display: block; touch-action: none; cursor: grab; }
+#world-canvas:active { cursor: grabbing; }
+
+.follow-badge {
+  display: inline-block;
+  background: rgba(47, 111, 79, 0.9);
+  color: #fff;
+  padding: 3px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.follow-badge a { color: #ffe9a8; margin-left: 6px; }
 
 .tooltip {
   position: absolute;

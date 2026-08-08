@@ -10,8 +10,6 @@
   <header>
     <h1>OpenGenesis — debug canvas</h1>
     <div class="controls">
-      <button id="btn-start">Start simulation</button>
-      <button id="btn-stop" disabled>Stop</button>
       <label>Scale
         <input id="scale-slider" type="range" min="4" max="64" value="16" />
         <span id="scale-label">16 px/m</span>
@@ -58,14 +56,17 @@
       </label>
       <span class="controls-sep"></span>
       <button id="save-world-btn" title="Serialize the current world to a snapshot file">Save World</button>
-      <button id="load-world-btn" title="Load a saved world snapshot (stops any running sim)">Load World</button>
-      <select id="save-list" title="Snapshot files on the server"></select>
       <span class="controls-sep"></span>
-      <button id="avatar-spawn-btn" title="Spawn a human-controlled avatar agent">Spawn Human Avatar</button>
+      <button id="avatar-spawn-btn" title="Spawn a human-controlled avatar agent (camera locks onto it)">Spawn Human Avatar</button>
       <button id="avatar-despawn-btn" title="Despawn the most recent human avatar">Despawn Avatar</button>
       <input id="avatar-key" type="password" placeholder="custom API key (optional)" title="Avatar's own API key; world default used when empty" />
+      <input id="avatar-endpoint" type="text" placeholder="endpoint e.g. https://openrouter.ai/api/v1" title="API endpoint for the avatar's brain (required with a custom key)" />
       <input id="avatar-model" type="text" placeholder="model id (optional)" title="Model identifier for the avatar's brain" />
       <input id="avatar-seed" type="text" placeholder="trait seed (optional hex)" title="Optional deterministic trait seed (hex, >=8 chars)" />
+      <span class="controls-sep"></span>
+      <input id="agent-search" type="text" placeholder="find agent by id…" title="Search agent uuids/names and lock the camera onto them" />
+      <button id="agent-search-btn" title="Lock camera onto the matching agent">Locate</button>
+      <span class="follow-badge hidden" id="follow-badge">Following <b id="follow-id"></b> <a href="#" id="follow-unlock">unlock</a></span>
       <label title="Reserved — Terraria-style layered side-scroller (not implemented)">
         View
         <select id="view-mode" disabled>
@@ -79,7 +80,7 @@
   </header>
 
   <main>
-    <div class="canvas-wrap">
+    <div class="canvas-wrap" id="canvas-wrap">
       <canvas id="world-canvas"></canvas>
       <div id="tooltip" class="tooltip hidden"></div>
     </div>

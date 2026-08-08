@@ -157,6 +157,9 @@ class AgentLifecycle:
                            drift_scale=config.vital_drift_scale)
         self.vitals = VitalHomeostat(config=vcfg, seed_str=agent_id)
         self.vitals_active = config.vital_enabled  # refined after brain_cfg set
+        # always-on world: suspended agents (owner's session disconnected)
+        # stop LLM inference and new actions but keep perceiving + vitals
+        self.suspended = False
         self.perception = PerceptionEncoder(compression="medium")
         self.memory = TieredMemorySystem(agent_id, config=memory_config)
         self.drift_guard = AntiStateDriftConsolidator(
@@ -281,7 +284,20 @@ class AgentLifecycle:
         self.chat_history.append({"role": "user", "content": delta})
 
         # ── 7. brain call (multi-turn) with bounded truncation retry ──
-        raw_output, brain_diag = self._brain_call_with_retry()
+        if getattr(self, "suspended", False):
+            # ALWAYS-ON WORLD suspension gate: the owner's session is gone.
+            # No LLM inference and no new actions; the agent still perceives
+            # (above) and its vitals/pathogens keep ticking below — it can
+            # sicken, starve or die like any resident. Falls into the
+            # simulated-idle path (no world change) and records "dormant".
+            raw_output = ""
+            brain_diag = {"retries_exhausted": True, "error_kind": "suspended",
+                          "model": "dormant", "tokens_used": 0,
+                          "prompt_tokens": 0, "completion_tokens": 0,
+                          "latency_ms": 0}
+            self._llm_transcript = None
+        else:
+            raw_output, brain_diag = self._brain_call_with_retry()
         final_kind = (BrainErrorKind.OK if not brain_diag.get("error_kind")
                       else _classify_error(brain_diag["error_kind"]))
         # truncation-correction flag lifecycle: set while cut-off, cleared on a
@@ -308,7 +324,9 @@ class AgentLifecycle:
             brain_response = AgentBrainResponse(
                 raw_text="", error="brain response truncated after retries",
                 error_kind=BrainErrorKind.RESPONSE_TRUNCATED)
-            action_outcome = "idle (truncated, retries exhausted)"
+            action_outcome = ("dormant (owner offline — no new actions)"
+                              if getattr(self, "suspended", False)
+                              else "idle (truncated, retries exhausted)")
             retries_exhausted = True
         else:
             retries_exhausted = False

@@ -38,76 +38,48 @@
   const conflictOverlay = document.getElementById("conflict-overlay");
   const tradeOverlay = document.getElementById("trade-overlay");
 
-  // ── save / load world (persistence subsystem) ──
+  // ── save world (public) / load world (ADMIN-ONLY — admin.html) ──
   const saveWorldBtn = document.getElementById("save-world-btn");
-  const loadWorldBtn = document.getElementById("load-world-btn");
-  const saveList = document.getElementById("save-list");
   if (saveWorldBtn) {
     saveWorldBtn.addEventListener("click", async () => {
       try {
         const res = await fetch("/api/world/save", { method: "POST" });
         const data = await res.json();
         setStatus(data.ok ? `saved: ${data.save_id}` : `save failed: ${data.message}`);
-        if (data.ok) refreshSaveList();
       } catch (e) { console.error("[save]", e); }
     });
   }
-  if (loadWorldBtn) {
-    loadWorldBtn.addEventListener("click", async () => {
-      const saveId = saveList.value;
-      if (!saveId) { setStatus("no snapshot selected"); return; }
-      try {
-        const res = await fetch("/api/world/load", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ save_id: saveId }),
-        });
-        const data = await res.json();
-        if (res.ok) { setStatus(data.message); location.reload(); }
-        else { setStatus(`load rejected: ${data.detail || data.message}`); }
-      } catch (e) { console.error("[load]", e); }
-    });
-  }
-  async function refreshSaveList() {
-    try {
-      const res = await fetch("/api/world/saves");
-      const data = await res.json();
-      saveList.innerHTML = "";
-      (data.saves || []).forEach((sid) => {
-        const opt = document.createElement("option");
-        opt.value = sid;
-        opt.textContent = sid;
-        saveList.appendChild(opt);
-      });
-    } catch (e) { /* server not reachable — silent */ }
-  }
-  if (saveList) refreshSaveList();
 
   // ── human avatar injection (avatar subsystem) ──
   const avatarSpawnBtn = document.getElementById("avatar-spawn-btn");
   const avatarDespawnBtn = document.getElementById("avatar-despawn-btn");
   const avatarKey = document.getElementById("avatar-key");
+  const avatarEndpoint = document.getElementById("avatar-endpoint");
   const avatarModel = document.getElementById("avatar-model");
   const avatarSeed = document.getElementById("avatar-seed");
   const avatars = new Set();   // human avatar agent ids (from the wire)
   if (avatarSpawnBtn) {
     avatarSpawnBtn.addEventListener("click", async () => {
       try {
+        const key = (avatarKey && avatarKey.value.trim()) || "";
+        const endpoint = (avatarEndpoint && avatarEndpoint.value.trim())
+          || (key ? "https://openrouter.ai/api/v1" : "");
         const res = await fetch("/api/avatar/spawn", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            custom_api_endpoint: avatarKey && avatarKey.value.trim()
-              ? "https://api.openai.com/v1" : "",
-            custom_api_key: (avatarKey && avatarKey.value.trim()) || "",
+            custom_api_endpoint: endpoint,
+            custom_api_key: key,
             model_identifier: (avatarModel && avatarModel.value.trim()) || "",
             seed_traits_override: (avatarSeed && avatarSeed.value.trim()) || null,
+            spawn_position: { x: camX, y: camY },   // spawn where you look
           }),
         });
         const data = await res.json();
         setStatus(data.ok
-          ? `avatar spawned: ${data.avatar_agent_id}`
+          ? `avatar spawned: ${data.avatar_agent_id} — camera locked on`
           : `avatar spawn rejected: ${data.detail || data.message}`);
+        if (data.ok && data.avatar_agent_id) setFollow(data.avatar_agent_id);
       } catch (e) { console.error("[avatar]", e); }
     });
   }
@@ -128,17 +100,28 @@
     });
   }
 
-  // ── chunk-based spatial streaming: camera viewport (pan/zoom) ──
-  // Camera is a world-space center; scale() (px/m) comes from the slider.
-  // The client subscribes to the chunks under this viewport; the server
-  // culls entities outside those chunks from the payload (lag fix).
+  // ── camera system (Google-Maps-style pan/zoom + follow) ──
+  // The canvas IS the viewport (sized to its wrap); the camera is a
+  // world-space center projected to the middle of the canvas. Drag pans
+  // 1:1, wheel zooms around the cursor, `followId` keeps the camera
+  // locked onto an agent until unlocked. camX/camY ease toward their
+  // targets each frame for smooth motion.
+  const canvasWrap = document.getElementById("canvas-wrap");
   let camX = WORLD_W / 2, camY = WORLD_H / 2;
+  let camTX = camX, camTY = camY;
+  let followId = null;                 // agent id the camera tracks
+  let sawAnyAgent = false;             // auto-center on first snapshot
   let vpMinX = 0, vpMinY = 0, vpMaxX = WORLD_W, vpMaxY = WORLD_H;
   const VP_MARGIN = 120;   // one chunk of slack around the viewport
   const fullWorldToggle = document.getElementById("full-world-toggle");
+  const followBadge = document.getElementById("follow-badge");
+  const followIdEl = document.getElementById("follow-id");
+  const followUnlock = document.getElementById("follow-unlock");
+  const agentSearch = document.getElementById("agent-search");
+  const agentSearchBtn = document.getElementById("agent-search-btn");
   function updateViewportBounds() {
     const s = scale() || 16;
-    const w = canvas.width / s, h = canvas.height / s;
+    const w = (canvas.width || 1) / s, h = (canvas.height || 1) / s;
     vpMinX = camX - w / 2 - VP_MARGIN; vpMaxX = camX + w / 2 + VP_MARGIN;
     vpMinY = camY - h / 2 - VP_MARGIN; vpMaxY = camY + h / 2 + VP_MARGIN;
   }
@@ -159,7 +142,45 @@
     drop(nativeEntities);
     hazards.forEach((h, id) => { if (!inViewport(h.x, h.y)) hazards.delete(id); });
   }
-  // drag to pan
+  // follow mode UI
+  function setFollow(id) {
+    followId = id || null;
+    if (followBadge && followIdEl) {
+      followBadge.classList.toggle("hidden", !followId);
+      if (followId) followIdEl.textContent = followId;
+    }
+    if (followId) setStatus(`following ${followId} — drag or press Esc to unlock`);
+  }
+  function unlockFollow() { setFollow(null); }
+  if (followUnlock) {
+    followUnlock.addEventListener("click", (e) => { e.preventDefault(); unlockFollow(); });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && followId) unlockFollow();
+  });
+  // search by agent uuid / name → lock camera onto the match
+  function locateAgent(query) {
+    const q = (query || "").trim().toLowerCase();
+    if (!q) return;
+    let best = null;
+    for (const [id, a] of agents) {
+      if (id.toLowerCase() === q) { best = { id, a }; break; }
+      if (id.toLowerCase().startsWith(q) || id.toLowerCase().includes(q)) {
+        if (!best) best = { id, a };
+      }
+    }
+    if (!best) { setStatus(`no agent matches "${query}"`); return; }
+    camTX = best.a.x; camTY = best.a.y;
+    setFollow(best.id);
+    sendViewport();
+  }
+  if (agentSearchBtn) {
+    agentSearchBtn.addEventListener("click", () => locateAgent(agentSearch.value));
+    agentSearch.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") locateAgent(agentSearch.value);
+    });
+  }
+  // drag to pan (1:1, like a map)
   let dragging = false, lastPX = 0, lastPY = 0;
   canvas.addEventListener("pointerdown", (e) => {
     dragging = true; lastPX = e.clientX; lastPY = e.clientY;
@@ -168,9 +189,10 @@
   canvas.addEventListener("pointermove", (e) => {
     if (!dragging) return;
     const s = scale() || 16;
-    camX -= (e.clientX - lastPX) / s;
-    camY -= (e.clientY - lastPY) / s;
+    camTX -= (e.clientX - lastPX) / s;
+    camTY -= (e.clientY - lastPY) / s;
     lastPX = e.clientX; lastPY = e.clientY;
+    if (followId) unlockFollow();   // manual pan releases the lock
     updateViewportBounds(); pruneScene(); sendViewport();
   });
   canvas.addEventListener("pointerup", () => { dragging = false; });
@@ -186,11 +208,25 @@
     const wx = camX + (mx - 0.5) * w, wy = camY + (my - 0.5) * h;
     const next = Math.min(64, Math.max(2, s * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
     scaleSlider.value = String(next);
+    scaleLabel.textContent = `${next} px/m`;
     const s2 = scale();
-    camX = wx - (mx - 0.5) * (canvas.width / s2);
-    camY = wy - (my - 0.5) * (canvas.height / s2);
+    camTX = wx - (mx - 0.5) * (canvas.width / s2);
+    camTY = wy - (my - 0.5) * (canvas.height / s2);
+    camX = camTX; camY = camTY;    // snap for correct zoom fixpoint
     updateViewportBounds(); pruneScene(); sendViewport();
   }, { passive: false });
+  // smooth follow: ease the camera toward its target each frame
+  function cameraTick() {
+    if (followId) {
+      const a = agents.get(followId);
+      if (!a || !a.alive) { unlockFollow(); }
+      else { camTX = a.x; camTY = a.y; }
+    }
+    const k = 0.22;
+    camX += (camTX - camX) * k;
+    camY += (camTY - camY) * k;
+    updateViewportBounds();
+  }
   if (fullWorldToggle) {
     fullWorldToggle.addEventListener("change", () => {
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -207,8 +243,6 @@
   function structAlpha() { return (parseInt(alphaSlider.value, 10) || 100) / 100; }
   const tickCounter = document.getElementById("tick-counter");
   const statusText = document.getElementById("status-text");
-  const btnStart = document.getElementById("btn-start");
-  const btnStop = document.getElementById("btn-stop");
   const eventLog = document.getElementById("event-log");
   const highlightFeed = document.getElementById("highlight-feed");
   const tooltip = document.getElementById("tooltip");
@@ -261,6 +295,13 @@
     ws.onopen = () => {
       setStatus("connected");
       if (E2E_MODE && window.__e2e_ctx) window.__e2e_ctx.connected = true;
+      // always-on world: authenticate the session so owned avatars resume
+      // LLM inference (they suspend while the owner is offline)
+      const token = localStorage.getItem("og_session_token");
+      if (token) {
+        try { ws.send(JSON.stringify({ type: "auth", token })); } catch (e) { /* noop */ }
+      }
+      sendViewport();
     };
     ws.onclose = () => {
       setStatus("disconnected — retrying");
@@ -296,6 +337,14 @@
       x: a.position.x, y: a.position.y, z: a.position.z || 0,
       equipment: a.visible_equipment || {}, intent: a.movement_intent || null,
       vitals: a.vitals || null, alive: a.alive !== false }));
+    // first connect: frame the world's agents so the user actually SEES them
+    if (!sawAnyAgent && msg.agents && msg.agents.length) {
+      sawAnyAgent = true;
+      let ax = 0, ay = 0, n = 0;
+      agents.forEach((a) => { ax += a.x; ay += a.y; n++; });
+      if (n) { camX = camTX = ax / n; camY = camTY = ay / n; }
+      sendViewport();
+    }
     objects.clear();
     (msg.objects || []).forEach((o) => objects.set(o.uid, {
       x: o.position.x, y: o.position.y, z: o.position.z || 0,
@@ -486,16 +535,17 @@
     return base;
   }
 
-  // world (x,y,z meters) -> canvas px (sub-pixel floats, no snapping)
+  // world (x,y,z meters) -> canvas px (camera centered in the viewport)
   function proj(x, y, z) {
     const s = scale();
     const wx = x - camX, wy = y - camY;   // camera-centered viewport
+    const ox = canvas.width / 2, oy = canvas.height / 2;
     if (iso()) {
-      const px = (wx - wy) * 0.866 * s;
-      const py = (wx + wy) * 0.5 * s - (z || 0) * 0.35 * s;  // Z vertical offset
+      const px = (wx - wy) * 0.866 * s + ox;
+      const py = (wx + wy) * 0.5 * s - (z || 0) * 0.35 * s + oy;  // Z vertical
       return { px, py };
     }
-    return { px: wx * s, py: wy * s };
+    return { px: wx * s + ox, py: wy * s + oy };
   }
 
   // depth key for painters algorithm (iso: screen-diagonal-ish ordering)
@@ -504,8 +554,11 @@
   }
 
   function resizeCanvas() {
-    canvas.width = Math.round(WORLD_W * scale() * (iso() ? 1.7 : 1));
-    canvas.height = Math.round(WORLD_H * scale() * (iso() ? 1.0 : 1));
+    // the canvas IS the viewport — sized to its wrap, not the whole world
+    const w = canvasWrap ? canvasWrap.clientWidth : (window.innerWidth || 800);
+    const h = canvasWrap ? canvasWrap.clientHeight : (window.innerHeight || 600);
+    canvas.width = Math.max(320, w);
+    canvas.height = Math.max(240, h);
   }
 
   // ----------------------------------------------------------------- render
@@ -513,10 +566,8 @@
     resizeCanvas();
     const s = scale();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    const cx = iso() ? WORLD_W * s * 0.5 : 0;  // iso origin shift
 
     ctx.save();
-    ctx.translate(cx, 0);
 
     // 1. TERRAIN PASS (runs FIRST — height-colour coded tiles from received
     // chunks; works in both top-down and isometric projection). Only
@@ -888,15 +939,16 @@
     const rect = canvas.getBoundingClientRect();
     const mx = (ev.clientX - rect.left) * (canvas.width / rect.width);
     const my = (ev.clientY - rect.top) * (canvas.height / rect.height);
-    // unproject (iso-aware)
+    // unproject (iso-aware) with the centered camera
+    const ox = canvas.width / 2, oy = canvas.height / 2;
     let wx, wy;
     if (iso()) {
-      const cx = WORLD_W * s * 0.5;
-      const px = mx - cx, py = my;
-      wy = (py / (0.5 * s) + px / (0.866 * s)) / 2;
-      wx = (py / (0.5 * s) - px / (0.866 * s)) / 2;
+      const px = mx - ox, py = my - oy;
+      wy = camY + (py / (0.5 * s) + px / (0.866 * s)) / 2;
+      wx = camX + (py / (0.5 * s) - px / (0.866 * s)) / 2;
     } else {
-      wx = mx / s; wy = my / s;
+      wx = camX + (mx - ox) / s;
+      wy = camY + (my - oy) / s;
     }
     let hit = null;
     agents.forEach((a, id) => {
@@ -1007,26 +1059,7 @@
   canvas.addEventListener("mouseleave", () => tooltip.classList.add("hidden"));
 
   // ---------------------------------------------------------------- controls
-  btnStart.addEventListener("click", async () => {
-    btnStart.disabled = true;
-    setStatus("starting…");
-    try {
-      const r = await fetch("/api/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ticks_limit: 1440, use_llm_orchestrator: false,
-                               dump_llm_transcripts: false }),
-      });
-      const j = await r.json();
-      if (!j.ok) { setStatus("start failed: " + (j.detail || j.message)); btnStart.disabled = false; }
-    } catch (e) {
-      setStatus("start failed: " + e.message);
-      btnStart.disabled = false;
-    }
-  });
-
-  btnStop.addEventListener("click", () => fetch("/api/stop", { method: "POST" }));
-
+  // NOTE: no start/stop controls — the world is persistent & always-on.
   scaleSlider.addEventListener("input", () => {
     scaleLabel.textContent = `${scaleSlider.value} px/m`;
     draw();
@@ -1061,6 +1094,7 @@
 
   // ------------------------------------------------------------------ loop
   function loop() {
+    cameraTick();   // follow easing + viewport bounds each frame
     draw();
     requestAnimationFrame(loop);
   }

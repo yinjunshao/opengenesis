@@ -146,6 +146,73 @@ class SimulationWorker:
             except Exception as e:  # noqa: BLE001
                 return False, f"save failed: {e}", ""
 
+    def _apply_snapshot(self, snap) -> tuple[bool, str]:
+        """Reset + rebuild world/pool from a WorldSnapshot (worker lock held
+        by the caller). Returns (ok, message)."""
+        try:
+            from world import World
+            from wrapper.schemas import BrainSocketConfig
+            from persistence.snapshot_io import apply_world_snapshot
+            out_root = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "output")
+            world = World(seed=snap.world_seed, era=1,
+                          output_dir=os.path.join(out_root, "world"))
+            pool: list = []
+            apply_world_snapshot(snap, world, pool,
+                                 brain_cfg=BrainSocketConfig(
+                                     brain_type="mock"))
+        except Exception as e:  # noqa: BLE001
+            return False, f"snapshot apply failed: {e}"
+        self._loaded = (world, pool)
+        self._world = world
+        self._pool = pool
+        self._ctx = pool[0]._context if pool else None
+        self.tick = world.tick
+        self.status = SimStatus.STOPPED
+        self._last_public = {}
+        self._last_objects = {}
+        self._last_structures = {}
+        self._last_projectiles = set()
+        self._last_event_idx = 0
+        self._last_audit_lines = 0
+        self._last_observations_lines = 0
+        self._last_terrain = set()
+        self._last_native = {}
+        self._last_orch_result = None
+        self._avatar_owners = {}
+        self._connected_users = set()
+        return True, "snapshot applied"
+
+    def load_world_path(self, path: str) -> tuple[bool, str]:
+        """Admin: load a snapshot from an arbitrary .json.gz path (used by
+        BOOT_FROM_SNAPSHOT). Rejects while the simulation is running."""
+        with self._lock:
+            if self.is_running():
+                return False, "cannot load while simulation is running"
+            try:
+                from persistence.snapshot_io import WorldSnapshot
+                import gzip
+                import json
+                with gzip.open(path, "rt", encoding="utf-8") as fh:
+                    snap = WorldSnapshot(**json.load(fh))
+            except Exception as e:  # noqa: BLE001
+                return False, f"cannot load snapshot '{path}': {e}"
+            ok, msg = self._apply_snapshot(snap)
+            if ok:
+                self._broadcast_status(
+                    f"world loaded from {os.path.basename(path)}"
+                    f" (tick {self.tick})")
+            return ok, msg
+
+    def admin_reset(self, config: dict) -> tuple[bool, str]:
+        """Admin: stop the current run and bootstrap a FRESH primordial
+        world (clears any staged snapshot)."""
+        self.stop_simulation()          # takes its own lock
+        with self._lock:
+            self._loaded = None
+            self._broadcast_status("world reset requested")
+        return self.start_simulation(dict(config))
+
     def load_world(self, save_id: str) -> tuple[bool, str]:
         """Reset the simulation and load a snapshot file. Rejects while the
         simulation is actively running (the guard is enforced here AND at
@@ -154,43 +221,16 @@ class SimulationWorker:
             if self.is_running():
                 return False, "cannot load while simulation is running"
             try:
-                from persistence.snapshot_io import (
-                    load_snapshot_file, apply_world_snapshot)
+                from persistence.snapshot_io import load_snapshot_file
                 snap = load_snapshot_file(self.SAVE_DIR, save_id)
             except Exception as e:  # noqa: BLE001
                 return False, f"cannot load snapshot '{save_id}': {e}"
-            try:
-                from world import World
-                from wrapper.schemas import BrainSocketConfig
-                out_root = os.path.join(
-                    os.path.dirname(os.path.abspath(__file__)), "output")
-                world = World(seed=snap.world_seed, era=1,
-                              output_dir=os.path.join(out_root, "world"))
-                pool: list = []
-                apply_world_snapshot(snap, world, pool,
-                                     brain_cfg=BrainSocketConfig(
-                                         brain_type="mock"))
-            except Exception as e:  # noqa: BLE001
-                return False, f"snapshot apply failed: {e}"
-            self._loaded = (world, pool)
-            self._world = world
-            self._pool = pool
-            self._ctx = pool[0]._context if pool else None
-            self.tick = world.tick
-            self.status = SimStatus.STOPPED
-            self._last_public = {}
-            self._last_objects = {}
-            self._last_structures = {}
-            self._last_projectiles = set()
-            self._last_event_idx = 0
-            self._last_audit_lines = 0
-            self._last_observations_lines = 0
-            self._last_terrain = set()
-            self._last_native = {}
-            self._last_orch_result = None
-            self._broadcast_status(
-                f"world loaded from {save_id} (tick {world.tick})")
-            return True, f"world loaded from {save_id} (tick {world.tick})"
+            ok, msg = self._apply_snapshot(snap)
+            if ok:
+                self._broadcast_status(
+                    f"world loaded from {save_id} (tick {self.tick})")
+                return True, f"world loaded from {save_id} (tick {self.tick})"
+            return ok, msg
 
     def list_saves(self) -> list[str]:
         try:
@@ -200,26 +240,71 @@ class SimulationWorker:
             return []
 
     # ------------------------------------------------------------- avatars
-    def spawn_avatar(self, config: dict) -> tuple[bool, str, str]:
+    def spawn_avatar(self, config: dict,
+                     owner_id: int | None = None) -> tuple[bool, str, str]:
         """Spawn a human-controlled avatar into the RUNNING world.
 
         Returns (ok, message, avatar_agent_id). Rejected when the
-        simulation is not running (no world/pool to join)."""
+        simulation is not running (no world/pool to join). `owner_id`
+        links the avatar to a user account so its LLM inference suspends
+        when that user's session disconnects (always-on world)."""
         with self._lock:
             if not self.is_running() or self._world is None:
                 return False, "simulation is not running", ""
             try:
                 from engine.avatar.human_avatar import (
                     HumanAvatarConfig, spawn_human_avatar)
-                cfg = HumanAvatarConfig(**config)
+                cfg_dict = dict(config or {})
+                spawn_pos = cfg_dict.pop("spawn_position", None)
+                cfg = HumanAvatarConfig(**cfg_dict)
                 avatar_id = spawn_human_avatar(self._world, cfg)
                 life = self._world._avatar_lives[avatar_id]
+                if isinstance(spawn_pos, dict) and "x" in spawn_pos:
+                    try:
+                        ctx = getattr(self, "_ctx", None)
+                        gz = (ctx.world_map.ground_z(
+                            float(spawn_pos["x"]), float(spawn_pos["y"]))
+                              if ctx is not None else 0.0)
+                        life.runtime.position = {
+                            "x": float(spawn_pos["x"]),
+                            "y": float(spawn_pos["y"]), "z": gz}
+                    except Exception:  # noqa: BLE001
+                        pass
                 self._pool.append(life)
                 self._avatar_ids.add(avatar_id)
+                if owner_id is not None:
+                    self._avatar_owners[avatar_id] = owner_id
+                    # the user just interacted (spawn) → treat as connected;
+                    # suspension engages once their WS session drops
+                    self._connected_users.add(owner_id)
+                    life.suspended = False
+                else:
+                    life.suspended = False
                 self._broadcast_status(f"avatar {avatar_id} spawned")
                 return True, f"avatar {avatar_id} spawned", avatar_id
             except Exception as e:  # noqa: BLE001
                 return False, f"avatar spawn failed: {e}", ""
+
+    def set_user_connected(self, user_id: int, connected: bool) -> None:
+        """Session-presence hook: suspends/resumes the user's avatars.
+
+        Always-on world semantics: a user-owned agent whose owner's WS
+        session is gone goes DORMANT — it stays in-world, perceives and its
+        vitals keep ticking, but makes NO LLM calls and generates no new
+        actions until the owner reconnects. Native sim-born agents are
+        never affected."""
+        with self._lock:
+            if connected:
+                self._connected_users.add(user_id)
+            else:
+                self._connected_users.discard(user_id)
+            for avatar_id, owner in self._avatar_owners.items():
+                if owner != user_id:
+                    continue
+                life = next((a for a in self._pool
+                             if a.agent_id == avatar_id), None)
+                if life is not None:
+                    life.suspended = not connected
 
     def despawn_avatar(self, agent_id: str) -> tuple[bool, str]:
         """Manually remove an avatar from the world (pool + registry)."""
@@ -408,6 +493,8 @@ class SimulationWorker:
                                        else BrainSocketConfig(brain_type="mock"))
         world._avatar_lives = {}
         self._avatar_ids = set()
+        self._avatar_owners = {}       # avatar_id -> owner user_id (or None)
+        self._connected_users = set()  # user_ids with an active WS session
 
         # ── optional orchestrator ──
         orch = None

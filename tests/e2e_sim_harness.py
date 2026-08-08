@@ -45,8 +45,10 @@ def free_port() -> int:
 
 
 def http_json(url: str, method: str = "GET", body: dict | None = None,
-              timeout: float = 10.0) -> dict:
+              timeout: float = 10.0, headers: dict | None = None) -> dict:
     req = urllib.request.Request(url, method=method)
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
     if body is not None:
         req.add_header("Content-Type", "application/json")
         req.data = json.dumps(body).encode()
@@ -144,15 +146,25 @@ def main() -> int:
         if not wait_ready(port):
             check("worker ready", False, "status endpoint never answered")
             return 1
-        st0 = http_json(f"http://127.0.0.1:{port}/api/status")
-        check("a) status idle before start", st0.get("status") == "idle",
-              str(st0.get("status")))
+        # ── persistent always-on world: the server auto-boots the sim ──
+        deadline = time.time() + 15
+        st0 = {}
+        while time.time() < deadline:
+            st0 = http_json(f"http://127.0.0.1:{port}/api/status")
+            if st0.get("status") == "running":
+                break
+            time.sleep(0.3)
+        check("a) auto-boot: world running without any start press",
+              st0.get("status") == "running", str(st0.get("status")))
+        def _http_raises(url, method="GET", body=None):
+            try:
+                http_json(url, method=method, body=body)
+                return False
+            except RuntimeError:
+                return True
 
-        # ── start the simulation (mock brain: NO real LLM credits) ──
-        start = http_json(f"http://127.0.0.1:{port}/api/start", method="POST",
-                          body={"ticks_limit": TICKS, "tick_delay_ms": 2,
-                                "model": ""})
-        check("start accepted", start.get("ok") is True, str(start))
+        check("a) public /api/start removed (admin-only now)",
+              _http_raises(f"http://127.0.0.1:{port}/api/start", "POST", {}))
         st1 = http_json(f"http://127.0.0.1:{port}/api/status")
         check("a) status running after start", st1.get("status") == "running",
               str(st1.get("status")))
@@ -163,7 +175,11 @@ def main() -> int:
 
         msgs, _ = asyncio.run(run())
 
-        # wait for terminal state
+        # ── always-on world: no natural end — admin-stop the run ──
+        stop = http_json(f"http://127.0.0.1:{port}/api/admin/sim/stop",
+                         method="POST", headers={"X-Admin-Secret":
+                                                 "dev-admin-secret"})
+        check("a) admin stop accepted", stop.get("ok") is True, str(stop))
         deadline = time.time() + RUN_TIMEOUT_S
         final_status = None
         while time.time() < deadline:
@@ -172,8 +188,11 @@ def main() -> int:
             if final_status == "stopped":
                 break
             time.sleep(0.5)
-        check("a) status stopped after run", final_status == "stopped",
+        check("a) status stopped after admin stop", final_status == "stopped",
               str(final_status))
+        check("a) admin stop without secret rejected",
+              _http_raises(f"http://127.0.0.1:{port}/api/admin/sim/stop",
+                           "POST", {}))
 
         # ── b) agent delta payload ──
         agent_deltas = [m for m in msgs if m.get("type") == "tick"

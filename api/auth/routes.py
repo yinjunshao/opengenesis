@@ -113,7 +113,7 @@ async def user_agent_spawn(req: UserAgentSpawnRequest) -> dict:
         "custom_api_key": req.custom_api_key,
         "model_identifier": req.model_identifier,
         "seed_traits_override": req.seed_traits_override,
-    })
+    }, owner_id=user["id"])
     if not ok:
         raise HTTPException(status_code=400 if "not running" in message
                             else 500, detail=message)

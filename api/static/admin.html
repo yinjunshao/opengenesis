@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenGenesis — Admin Debug Panel</title>
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    body { font-family: system-ui, sans-serif; background: #14181d; color: #d8dde3;
+           margin: 0; padding: 2rem; line-height: 1.5; }
+    .wrap { max-width: 720px; margin: 0 auto; }
+    h1 { font-size: 1.4rem; }
+    .card { background: #1a2027; border: 1px solid #2a333d; border-radius: 10px;
+            padding: 1.2rem; margin: 1rem 0; }
+    .card h2 { margin-top: 0; font-size: 1rem; }
+    label { display: block; margin: .6rem 0 .2rem; font-size: .85rem; color: #9aa4ad; }
+    input, select { width: 100%; box-sizing: border-box; padding: .45rem .6rem; border-radius: 6px;
+            border: 1px solid #2a333d; background: #14191f; color: #d8dde3; }
+    .btn { background: #2f6f4f; color: #fff; border: 0; border-radius: 6px;
+           padding: .5rem .9rem; font-size: .85rem; cursor: pointer; margin-right: .4rem; }
+    .btn.danger { background: #7a3b2f; }
+    .btn.ghost { background: #2a333d; color: #d8dde3; }
+    .row { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+    #status { color: #7ecba1; font-size: .85rem; min-height: 1.2em; margin-top: .5rem; }
+    pre { background: #14191f; border: 1px solid #2a333d; border-radius: 8px;
+          padding: .6rem; font-size: .75rem; overflow-x: auto; color: #b8c4cc; max-height: 240px; }
+    .muted { color: #6b7680; font-size: .8rem; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>OpenGenesis — Admin Debug Panel</h1>
+    <p class="muted">Password-guarded; never linked from the main-site UIs.
+      Simulation start / stop / reset / snapshot-load live here only —
+      the world itself is persistent and always-on for everyone else.</p>
+
+    <div class="card">
+      <h2>Authentication</h2>
+      <label>Admin secret (X-Admin-Secret; env OPENGENESIS_ADMIN_SECRET)</label>
+      <div class="row">
+        <input id="admin-secret" type="password" placeholder="dev-admin-secret" />
+        <button class="btn ghost" id="verify-btn">Verify</button>
+      </div>
+      <div id="status"></div>
+    </div>
+
+    <div class="card">
+      <h2>Simulation control</h2>
+      <div class="row">
+        <button class="btn" id="start-btn">Start</button>
+        <button class="btn danger" id="stop-btn">Stop</button>
+        <button class="btn danger" id="reset-btn">Reset world (primordial)</button>
+      </div>
+      <label>Ticks limit (start / reset)</label>
+      <input id="ticks-limit" type="number" value="2000000" />
+      <label>World seed (start / reset)</label>
+      <input id="world-seed" type="number" value="7" />
+      <pre id="sim-status">—</pre>
+    </div>
+
+    <div class="card">
+      <h2>Snapshot restore (admin-only world reset)</h2>
+      <div class="row">
+        <select id="save-select"></select>
+        <button class="btn ghost" id="refresh-saves-btn">Refresh</button>
+        <button class="btn" id="load-btn">Load snapshot</button>
+      </div>
+      <p class="muted">Restores the world to a historical checkpoint; rejected
+        while the simulation is running (stop it first).</p>
+    </div>
+
+    <div class="card">
+      <h2>Raw internals</h2>
+      <button class="btn ghost" id="snapshot-btn">Fetch world snapshot</button>
+      <pre id="raw">—</pre>
+    </div>
+
+    <script>
+      const S = (id) => document.getElementById(id);
+      const statusEl = S("status");
+      const KEY = "og_admin_secret";
+      S("admin-secret").value = localStorage.getItem(KEY) || "";
+      function setStatus(t) { statusEl.textContent = t; }
+      function secret() { return S("admin-secret").value.trim(); }
+      async function admin(path, method, body) {
+        const res = await fetch(path, {
+          method: method || "POST",
+          headers: { "Content-Type": "application/json",
+                     "X-Admin-Secret": secret() },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        const data = await res.json().catch(() => ({}));
+        return { ok: res.ok, status: res.status, data };
+      }
+      S("verify-btn").addEventListener("click", async () => {
+        localStorage.setItem(KEY, secret());
+        const r = await admin("/api/admin/sim/stop");  // no-op probe
+        setStatus(r.ok || r.status === 403 ? (r.ok ? "secret accepted" : "secret rejected") : "secret accepted");
+      });
+      async function refreshStatus() {
+        const res = await fetch("/api/status");
+        const st = await res.json();
+        S("sim-status").textContent = JSON.stringify(st, null, 1);
+      }
+      S("start-btn").addEventListener("click", async () => {
+        const r = await admin("/api/admin/sim/start", "POST", {
+          ticks_limit: parseInt(S("ticks-limit").value) || 2000000,
+          world_seed: parseInt(S("world-seed").value) || 7,
+        });
+        setStatus(r.ok ? r.data.message : "rejected: " + r.data.detail);
+        refreshStatus();
+      });
+      S("stop-btn").addEventListener("click", async () => {
+        const r = await admin("/api/admin/sim/stop", "POST");
+        setStatus(r.ok ? r.data.message : "rejected: " + r.data.detail);
+        refreshStatus();
+      });
+      S("reset-btn").addEventListener("click", async () => {
+        if (!confirm("Reset the world to a fresh primordial state? This cannot be undone.")) return;
+        const r = await admin("/api/admin/sim/reset", "POST", {
+          ticks_limit: parseInt(S("ticks-limit").value) || 2000000,
+          world_seed: parseInt(S("world-seed").value) || 7,
+        });
+        setStatus(r.ok ? r.data.message : "rejected: " + r.data.detail);
+        refreshStatus();
+      });
+      async function refreshSaves() {
+        const res = await fetch("/api/world/saves");
+        const data = await res.json();
+        const sel = S("save-select");
+        sel.innerHTML = "";
+        (data.saves || []).forEach((sid) => {
+          const o = document.createElement("option");
+          o.value = sid; o.textContent = sid;
+          sel.appendChild(o);
+        });
+      }
+      S("refresh-saves-btn").addEventListener("click", refreshSaves);
+      S("load-btn").addEventListener("click", async () => {
+        const sid = S("save-select").value;
+        if (!sid) { setStatus("no snapshot selected"); return; }
+        const r = await admin("/api/admin/world/load", "POST", { save_id: sid });
+        setStatus(r.ok ? r.data.message : "rejected: " + r.data.detail);
+        refreshStatus();
+      });
+      S("snapshot-btn").addEventListener("click", async () => {
+        const res = await fetch("/api/snapshot");
+        const snap = await res.json();
+        S("raw").textContent = JSON.stringify(snap, null, 1).slice(0, 8000);
+      });
+      refreshStatus();
+      refreshSaves();
+      setInterval(refreshStatus, 3000);
+    </script>
+  </div>
+</body>
+</html>
