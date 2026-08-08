@@ -20,6 +20,10 @@ saves/
 api_keys*
 *_token/
 
+# Prototype user/ledger database (never committed)
+opengenesis_users.db
+*.db
+
 # Local tooling / scratch
 hermes-verify-*.py
 .DS_Store

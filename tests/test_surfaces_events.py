@@ -338,7 +338,9 @@ def test_engine_emit_integration():
 
 def test_frontend_hooks():
     print("\nS6 frontend occlusion controls reserved (Z-clip + opacity)")
-    html = open(os.path.join(ROOT, "api", "static", "index.html"),
+    # the canvas UI lives in canvas.html (debug view); index.html is the
+    # production landing page — assert the controls against the canvas file
+    html = open(os.path.join(ROOT, "api", "static", "canvas.html"),
                 encoding="utf-8").read()
     js = open(os.path.join(ROOT, "api", "static", "canvas.js"),
               encoding="utf-8").read()

@@ -128,6 +128,80 @@
     });
   }
 
+  // ── chunk-based spatial streaming: camera viewport (pan/zoom) ──
+  // Camera is a world-space center; scale() (px/m) comes from the slider.
+  // The client subscribes to the chunks under this viewport; the server
+  // culls entities outside those chunks from the payload (lag fix).
+  let camX = WORLD_W / 2, camY = WORLD_H / 2;
+  let vpMinX = 0, vpMinY = 0, vpMaxX = WORLD_W, vpMaxY = WORLD_H;
+  const VP_MARGIN = 120;   // one chunk of slack around the viewport
+  const fullWorldToggle = document.getElementById("full-world-toggle");
+  function updateViewportBounds() {
+    const s = scale() || 16;
+    const w = canvas.width / s, h = canvas.height / s;
+    vpMinX = camX - w / 2 - VP_MARGIN; vpMaxX = camX + w / 2 + VP_MARGIN;
+    vpMinY = camY - h / 2 - VP_MARGIN; vpMaxY = camY + h / 2 + VP_MARGIN;
+  }
+  function inViewport(x, y) {
+    return x >= vpMinX && x <= vpMaxX && y >= vpMinY && y <= vpMaxY;
+  }
+  function pruneScene() {
+    if (fullWorldToggle && fullWorldToggle.checked) return;  // debug: full
+    updateViewportBounds();
+    const drop = (m) => {
+      for (const [id, e] of m) {
+        const ex = e.x !== undefined ? e.x : (e.position && e.position.x);
+        const ey = e.y !== undefined ? e.y : (e.position && e.position.y);
+        if (ex === undefined || ey === undefined || !inViewport(ex, ey)) m.delete(id);
+      }
+    };
+    drop(agents); drop(objects); drop(structures); drop(fauna);
+    drop(nativeEntities);
+    hazards.forEach((h, id) => { if (!inViewport(h.x, h.y)) hazards.delete(id); });
+  }
+  // drag to pan
+  let dragging = false, lastPX = 0, lastPY = 0;
+  canvas.addEventListener("pointerdown", (e) => {
+    dragging = true; lastPX = e.clientX; lastPY = e.clientY;
+    try { canvas.setPointerCapture(e.pointerId); } catch (_e) { /* noop */ }
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const s = scale() || 16;
+    camX -= (e.clientX - lastPX) / s;
+    camY -= (e.clientY - lastPY) / s;
+    lastPX = e.clientX; lastPY = e.clientY;
+    updateViewportBounds(); pruneScene(); sendViewport();
+  });
+  canvas.addEventListener("pointerup", () => { dragging = false; });
+  canvas.addEventListener("pointerleave", () => { dragging = false; });
+  // wheel zoom around the cursor (keeps the world point under the mouse fixed)
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const s = scale() || 16;
+    const w = canvas.width / s, h = canvas.height / s;
+    const mx = (e.clientX - rect.left) / (rect.width || 1);
+    const my = (e.clientY - rect.top) / (rect.height || 1);
+    const wx = camX + (mx - 0.5) * w, wy = camY + (my - 0.5) * h;
+    const next = Math.min(64, Math.max(2, s * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+    scaleSlider.value = String(next);
+    const s2 = scale();
+    camX = wx - (mx - 0.5) * (canvas.width / s2);
+    camY = wy - (my - 0.5) * (canvas.height / s2);
+    updateViewportBounds(); pruneScene(); sendViewport();
+  }, { passive: false });
+  if (fullWorldToggle) {
+    fullWorldToggle.addEventListener("change", () => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "subscribe", full: fullWorldToggle.checked }));
+      }
+      if (fullWorldToggle.checked) {
+        vpMinX = -1e9; vpMinY = -1e9; vpMaxX = 1e9; vpMaxY = 1e9;  // no culling
+      } else { updateViewportBounds(); sendViewport(); }
+    });
+  }
+
   // occlusion mitigation view state (frontend-only; sim semantics untouched)
   function zClipM() { return parseFloat(zclipSlider.value) || 0; }   // 0 = off
   function structAlpha() { return (parseInt(alphaSlider.value, 10) || 100) / 100; }
@@ -259,6 +333,7 @@
     avatars.clear();
     (msg.avatars || []).forEach((a) => avatars.add(a));
     resizeCanvas();
+    pruneScene();
     applyStatus(msg);
     e2eNotify(msg);
   }
@@ -317,6 +392,7 @@
     avatars.clear();
     (msg.avatars || []).forEach((a) => avatars.add(a));
     (msg.events || []).forEach(renderEvent);
+    pruneScene();   // drop entities that left the subscribed chunks
     e2eNotify(msg);
   }
 
@@ -413,12 +489,13 @@
   // world (x,y,z meters) -> canvas px (sub-pixel floats, no snapping)
   function proj(x, y, z) {
     const s = scale();
+    const wx = x - camX, wy = y - camY;   // camera-centered viewport
     if (iso()) {
-      const px = (x - y) * 0.866 * s;
-      const py = (x + y) * 0.5 * s - (z || 0) * 0.35 * s;  // Z vertical offset
+      const px = (wx - wy) * 0.866 * s;
+      const py = (wx + wy) * 0.5 * s - (z || 0) * 0.35 * s;  // Z vertical offset
       return { px, py };
     }
-    return { px: x * s, py: y * s };
+    return { px: wx * s, py: wy * s };
   }
 
   // depth key for painters algorithm (iso: screen-diagonal-ish ordering)
@@ -657,6 +734,7 @@
     }
     // 1d. FAUNA sprites (state-machine wildlife: rabbit/fox/raven)
     fauna.forEach((f, fid) => {
+      if (!inViewport(f.x, f.y)) return;
       const p = proj(f.x, f.y, f.z || 0);
       const col = f.species === "fox" ? "#c86a2e"
         : f.species === "raven" ? "#3b3b42" : "#9a7b4f";
@@ -689,6 +767,7 @@
       } }));
 
     structures.forEach((st) => {
+      if (!inViewport(st.x, st.y)) return;
       // OCCLUSION MITIGATION (frontend-only, Project Zomboid-style):
       // Z-clip slices the sprite at the clip height so higher layers don't
       // hide what's behind/inside; opacity fades the whole sprite.
@@ -734,7 +813,8 @@
     });
 
     objects.forEach((o) => drawables.push({
-      depth: depthKey(o.x, o.y, 0), draw: () => {
+      depth: depthKey(o.x, o.y, o.z), draw: () => {
+        if (!inViewport(o.x, o.y)) return;
         const p = proj(o.x, o.y, o.z);
         ctx.fillStyle = "#8a5a2b";
         ctx.fillRect(p.px - 2.5, p.py - 2.5, 5, 5);
@@ -746,6 +826,7 @@
     let i = 0;
     agents.forEach((a, id) => {
       if (zClipM() > 0 && a.z > zClipM()) return;
+      if (!inViewport(a.x, a.y)) return;
       drawables.push({
       depth: depthKey(a.x, a.y, a.z), draw: () => {
         const p = proj(a.x, a.y, a.z);
@@ -970,9 +1051,11 @@
   // on scale change, and periodically.
   function sendViewport() {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (fullWorldToggle && fullWorldToggle.checked) return;  // debug: full world
+    updateViewportBounds();
     ws.send(JSON.stringify({
       type: "viewport",
-      bounds: { minX: 0, maxX: WORLD_W, minY: 0, maxY: WORLD_H },
+      bounds: { minX: vpMinX, maxX: vpMaxX, minY: vpMinY, maxY: vpMaxY },
     }));
   }
 

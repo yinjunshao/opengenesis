@@ -44,10 +44,19 @@ $env:OPENROUTER_API_KEY="your-api-key-here"
 python -m api.main
 ```
 
+Or use the Windows launcher (sets PYTHONPATH, starts the backend, opens the
+browser):
+
+```bat
+start_opengenesis.bat
+```
+
 **Open Visualization Canvas**
 
-- Standard UI: http://127.0.0.1:8000/
-- E2E self-test mode: http://127.0.0.1:8000/?e2e=1
+- Production landing page: http://127.0.0.1:8000/ (spectate, register/login, portals)
+- Debug canvas view: http://127.0.0.1:8000/static/canvas.html
+- Researcher portal: http://127.0.0.1:8000/static/researcher.html
+- E2E self-test mode: http://127.0.0.1:8000/static/canvas.html?e2e=1
 
 **Run Full-Stack Integration Test**
 
@@ -142,11 +151,41 @@ The engine contains zero global random functions. All probabilistic outcomes, sp
 | `/api/avatar/spawn` | POST | Spawn human-controlled agent with custom API key, model ID, and trait seed override |
 | `/api/avatar/despawn` | POST | Remove existing human avatar from the world |
 
+### 3.5 Accounts, Tiers & Credits (prototype — no real billing)
+
+| Endpoint | Method | Description |
+| --- | --- | --- |
+| `/api/auth/register` | POST | Create an account (SQLite prototype store) |
+| `/api/auth/login` | POST | Login → session token |
+| `/api/auth/me` | GET | Session validation + tier/plan/credit summary |
+| `/api/auth/logout` | POST | Invalidate session |
+| `/api/user/agent/spawn` | POST | Spawn a user-owned agent; spends character-building credits when tuning spawn-time traits |
+| `/api/user/profile` | GET | Character credit balance + ledger |
+| `/api/researcher/plans` | GET | Research plan definitions (Free/Standard/Pro) |
+| `/api/researcher/worlds` | GET | Available world instances + snapshots |
+| `/api/researcher/monitor` | POST/DELETE | Select/clear chunks for live observation (per-chunk-per-sim-minute credit cost) |
+| `/api/researcher/balance` | GET | Observation credits, costs, active monitor chunks |
+| `/api/researcher/ledger` | GET | Observation credit consumption history |
+| `/api/researcher/chunks` | GET | Per-chunk entity counts for the monitoring grid |
+| `/api/researcher/export` | POST | Download a completed-run snapshot — always free |
+
+Payment fields (provider / external ref / status) are schema stubs only —
+no payment gateway is integrated in this iteration. Tiers/credits gate
+*extra capabilities* (character tuning, live research monitoring); basic
+spectate and bring-your-own-agent stay unrestricted. Completed-run snapshot
+exports never consume observation credits.
+
 ### 3.4 Real-Time Streaming Endpoint
 
 | Endpoint | Description |
 | --- | --- |
 | `WS /ws` | WebSocket stream for per-tick delta updates, event logs, and entity state changes |
+
+Clients send camera `viewport` bounds to subscribe to the intersecting
+120 m chunks; the broadcaster culls entities outside the subscribed chunks
+per client (server state untouched). Clients without a viewport still
+receive the full payload (backward compatible). A "Full world (debug)"
+toggle on the canvas disables chunk culling for local testing.
 
 ## 4. Research User Guide
 

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>OpenGenesis debug canvas</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header>
+    <h1>OpenGenesis — debug canvas</h1>
+    <div class="controls">
+      <button id="btn-start">Start simulation</button>
+      <button id="btn-stop" disabled>Stop</button>
+      <label>Scale
+        <input id="scale-slider" type="range" min="4" max="64" value="16" />
+        <span id="scale-label">16 px/m</span>
+      </label>
+      <label>Projection
+        <input id="proj-slider" type="range" min="0" max="1" value="0" step="0.01" />
+        <span id="proj-label">top-down</span>
+      </label>
+      <!-- Occlusion mitigation (Project Zomboid-style work-arounds; the
+           simulation backend is untouched — this is pure frontend view) -->
+      <label title="Clip away structures above this Z (meters); 0 = off">
+        Z-clip
+        <input id="zclip-slider" type="range" min="0" max="60" value="0" step="0.5" />
+        <span id="zclip-label">off</span>
+      </label>
+      <label title="Fade structure sprites so entities behind them show through">
+        Structure opacity
+        <input id="alpha-slider" type="range" min="5" max="100" value="100" step="5" />
+        <span id="alpha-label">100%</span>
+      </label>
+      <label title="Overlay a green tint on chunks with high wild-plant biomass (seasonal cycle)">
+        Biomass tint
+        <input id="biomass-tint" type="checkbox" checked />
+      </label>
+      <label title="Overlay active weather hazards: smoke for wildfire, water for flood, rain for storm">
+        Hazard overlay
+        <input id="hazard-overlay" type="checkbox" checked />
+      </label>
+      <label title="Overlay faint social-group territory bounding boxes">
+        Group overlay
+        <input id="group-overlay" type="checkbox" checked />
+      </label>
+      <label title="Overlay faint circles on active inter-group conflicts">
+        Conflict overlay
+        <input id="conflict-overlay" type="checkbox" checked />
+      </label>
+      <label title="Overlay faint links between agents with pending trades">
+        Trade overlay
+        <input id="trade-overlay" type="checkbox" checked />
+      </label>
+      <label title="Debug only: receive the FULL world (disables chunk-based spatial streaming)">
+        Full world (debug)
+        <input id="full-world-toggle" type="checkbox" />
+      </label>
+      <span class="controls-sep"></span>
+      <button id="save-world-btn" title="Serialize the current world to a snapshot file">Save World</button>
+      <button id="load-world-btn" title="Load a saved world snapshot (stops any running sim)">Load World</button>
+      <select id="save-list" title="Snapshot files on the server"></select>
+      <span class="controls-sep"></span>
+      <button id="avatar-spawn-btn" title="Spawn a human-controlled avatar agent">Spawn Human Avatar</button>
+      <button id="avatar-despawn-btn" title="Despawn the most recent human avatar">Despawn Avatar</button>
+      <input id="avatar-key" type="password" placeholder="custom API key (optional)" title="Avatar's own API key; world default used when empty" />
+      <input id="avatar-model" type="text" placeholder="model id (optional)" title="Model identifier for the avatar's brain" />
+      <input id="avatar-seed" type="text" placeholder="trait seed (optional hex)" title="Optional deterministic trait seed (hex, >=8 chars)" />
+      <label title="Reserved — Terraria-style layered side-scroller (not implemented)">
+        View
+        <select id="view-mode" disabled>
+          <option selected>Top-down / isometric</option>
+          <option>Layered side-scroller (reserved)</option>
+        </select>
+      </label>
+      <span class="status" id="status-text">idle</span>
+      <span class="tick">tick <b id="tick-counter">0</b></span>
+    </div>
+  </header>
+
+  <main>
+    <div class="canvas-wrap">
+      <canvas id="world-canvas"></canvas>
+      <div id="tooltip" class="tooltip hidden"></div>
+    </div>
+    <aside class="panels">
+      <section class="panel">
+        <h2>Event log</h2>
+        <ul id="event-log" class="log"></ul>
+      </section>
+      <section class="panel">
+        <h2>Notable highlights</h2>
+        <ul id="highlight-feed" class="log highlights"></ul>
+      </section>
+    </aside>
+  </main>
+
+  <script src="canvas.js"></script>
+  <script src="canvas_e2e_test.js"></script>
+</body>
+</html>

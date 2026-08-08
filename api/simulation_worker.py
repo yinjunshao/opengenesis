@@ -55,9 +55,13 @@ class _StopSimulation(Exception):
     """Internal: raised from the tick hook to break world.run() gracefully."""
 
 
+#: module-level handle to the active worker (set by api.main at startup) —
+#: lets the auth/researcher routes reach the running instance
+_WORKER: "SimulationWorker | None" = None
+
+
 class SimulationWorker:
     """One background simulation instance with broadcast + report holding."""
-
     #: where the aggregate audit report JSON lives (held for /api/report)
     REPORT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                "output", "smoke_report.json")
@@ -252,6 +256,45 @@ class SimulationWorker:
         """Bounded avatar metadata for the wire (agent ids only)."""
         return sorted(getattr(self, "_avatar_ids", set()))
 
+    def chunk_entity_counts(self, bounds: dict | None) -> dict:
+        """Per-chunk live entity counts (agents + objects + fauna + hazards)
+        for the researcher monitoring grid; empty bounds → empty result."""
+        from engine.spatial.chunking import (
+            viewport_chunks, entity_counts_by_chunk, chunk_key_for)
+        items = []
+        try:
+            ctx = self._ctx
+            if ctx is not None:
+                for pub in ctx.agents_public.values():
+                    items.append({"x": pub.position.get("x", 0.0),
+                                  "y": pub.position.get("y", 0.0)})
+                for obj in (ctx.world_objects or {}).values():
+                    pos = getattr(obj, "position", None) or {}
+                    items.append({"x": pos.get("x", 0.0),
+                                  "y": pos.get("y", 0.0)})
+                for f in (getattr(self._world, "fauna", {}) or {}).values():
+                    items.append({"x": f.position.x, "y": f.position.y})
+                for h in getattr(self._world, "_active_hazards", []):
+                    items.append({"x": h.center[0], "y": h.center[1]})
+        except Exception:  # noqa: BLE001
+            pass
+        counts = entity_counts_by_chunk(items)
+        if bounds:
+            wanted = viewport_chunks(bounds, margin=0)
+            return {ck: counts.get(ck, 0) for ck in sorted(wanted)}
+        return counts
+
+    def _tick_observation_accounting(self, world) -> None:
+        """Per-tick observation-credit deduction for researcher monitors.
+        Researchers whose balance is exhausted get their live chunk streams
+        paused (server-side); completed-run snapshot exports stay free."""
+        try:
+            from api.auth.user_store import get_store
+            world_id = f"seed{int(getattr(world, 'seed', 0))}"
+            get_store().deduct_observation_tick(world_id)
+        except Exception:  # noqa: BLE001
+            pass
+
     # ------------------------------------------------------------------ run
     def _run(self, config: dict) -> None:
         """Worker thread body. NEVER lets exceptions escape to the process."""
@@ -418,6 +461,7 @@ class SimulationWorker:
             for ag in pool:
                 ag.tick(w)
             self._despawn_dead_avatars(w)
+            self._tick_observation_accounting(w)
             if orch is not None:
                 self._last_orch_result = orch.orchestrate(w)
             self.tick = w.tick

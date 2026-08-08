@@ -14,6 +14,7 @@ import contextlib
 import json
 import os
 import sys
+import time
 from typing import Optional, Set
 
 from pydantic import BaseModel, Field
@@ -31,24 +32,38 @@ from fastapi.staticfiles import StaticFiles
 
 from api.schemas import (SimStatus, StartRequest, StartResponse, StatusMessage,
                          WorldLoadRequest)
-from api.simulation_worker import SimulationWorker
+from api.simulation_worker import SimulationWorker, _WORKER
+
+# auth / user-portal / researcher-portal routes (prototype credit subsystem)
+from api.auth.routes import router as auth_router
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 worker = SimulationWorker()
+_WORKER = worker   # module handle for auth/researcher routes
 clients: Set[WebSocket] = set()
 _broadcast_queue: Optional[asyncio.Queue] = None
 
 
 # ------------------------------------------------------------------ broadcast
 async def _broadcaster() -> None:
-    """Drain the worker's thread-safe queue → every connected client."""
+    """Drain the worker's thread-safe queue → every connected client.
+
+    Clients with a chunk subscription (camera viewport) receive only the
+    entities inside their subscribed chunks — culled per client; the server
+    state is untouched. Clients without a subscription get the full payload.
+    """
     while True:
         payload = await _broadcast_queue.get()
         dead: list[WebSocket] = []
         for ws in list(clients):
             try:
-                await ws.send_json(payload)
+                chunks = getattr(ws.state, "og_chunks", None)
+                if chunks:
+                    from engine.spatial.chunking import cull_payload
+                    await ws.send_json(cull_payload(payload, chunks))
+                else:
+                    await ws.send_json(payload)
             except Exception:  # noqa: BLE001 — drop dead clients
                 dead.append(ws)
         for ws in dead:
@@ -74,6 +89,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="OpenGenesis debug API", lifespan=lifespan)
+app.include_router(auth_router)   # auth / portal / researcher routes
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],            # local browser development
@@ -210,6 +226,10 @@ async def index_redirect() -> FileResponse:
 async def ws_endpoint(ws: WebSocket) -> None:
     await ws.accept()
     clients.add(ws)
+    # per-client chunk subscription state (None = full world, backward
+    # compatible default for existing clients / e2e harness)
+    ws.state.og_chunks = None
+    ws.state.og_last_vp = 0.0
     try:
         # full public snapshot first, then only incremental deltas
         await ws.send_json(worker.snapshot_message())
@@ -221,12 +241,26 @@ async def ws_endpoint(ws: WebSocket) -> None:
             text = await ws.receive_text()
             # client → server channel: viewport camera bounds (terrain load
             # for areas the user scrolls to, even when the sim is stopped)
+            # and chunk-subscription control for spatial streaming
             try:
                 msg = json.loads(text)
             except json.JSONDecodeError:
                 continue
-            if isinstance(msg, dict) and msg.get("type") == "viewport":
-                payloads = worker.request_viewport(msg.get("bounds") or {})
+            if not isinstance(msg, dict):
+                continue
+            mtype = msg.get("type")
+            if mtype == "subscribe" and msg.get("full"):
+                ws.state.og_chunks = None   # debug: full world
+                continue
+            if mtype == "viewport":
+                bounds = msg.get("bounds") or {}
+                from engine.spatial.chunking import (
+                    viewport_chunks, VIEWPORT_THROTTLE_SECONDS)
+                now = time.time()
+                if now - ws.state.og_last_vp >= VIEWPORT_THROTTLE_SECONDS:
+                    ws.state.og_chunks = viewport_chunks(bounds)
+                    ws.state.og_last_vp = now
+                payloads = worker.request_viewport(bounds)
                 for payload in payloads:
                     await ws.send_json(payload)
     except WebSocketDisconnect:

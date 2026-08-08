@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenGenesis — Researcher Portal</title>
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f1418; color: #d8dde3;
+           margin: 0; padding: 2rem; line-height: 1.5; }
+    .wrap { max-width: 960px; margin: 0 auto; }
+    header h1 { font-size: 1.6rem; margin-bottom: .25rem; }
+    header p { color: #9aa4ad; margin-top: 0; }
+    .card { background: #1a2027; border: 1px solid #2a333d; border-radius: 10px;
+            padding: 1.2rem; margin: 1rem 0; }
+    .card h2 { margin-top: 0; font-size: 1.05rem; }
+    label { display: block; margin: .6rem 0 .2rem; font-size: .85rem; color: #9aa4ad; }
+    input, select { width: 100%; box-sizing: border-box; padding: .45rem .6rem; border-radius: 6px;
+            border: 1px solid #2a333d; background: #14191f; color: #d8dde3; }
+    .btn { background: #2f6f4f; color: #fff; border: 0; border-radius: 6px;
+           padding: .5rem .9rem; font-size: .85rem; cursor: pointer; }
+    .btn.ghost { background: #2a333d; color: #d8dde3; }
+    .row { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+    table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+    td, th { padding: .35rem .5rem; border-bottom: 1px solid #222b33; text-align: left; }
+    .muted { color: #6b7680; font-size: .8rem; }
+    #status { color: #7ecba1; font-size: .85rem; min-height: 1.2em; margin-top: .5rem; }
+    pre { background: #14191f; border: 1px solid #2a333d; border-radius: 8px;
+          padding: .6rem; font-size: .75rem; overflow-x: auto; color: #b8c4cc; max-height: 300px; }
+    .chunk-chip { display: inline-block; background: #22303a; border: 1px solid #2a333d;
+      border-radius: 12px; padding: .15rem .5rem; margin: .15rem; font-size: .75rem; cursor: pointer; }
+    .chunk-chip.sel { background: #2f6f4f; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>OpenGenesis — Researcher Portal</h1>
+      <p>Research plans gate <em>live chunk monitoring</em> via observation credits. Completed-run snapshots export free (reproducibility).</p>
+    </header>
+
+    <div class="card">
+      <h2>Session</h2>
+      <div class="row">
+        <input id="token" placeholder="session token (login on the landing page, then copy from localStorage)" />
+        <button class="btn" id="bind-btn">Bind session</button>
+        <button class="btn ghost" id="refresh-btn">Refresh</button>
+      </div>
+      <div id="status"></div>
+    </div>
+
+    <div class="card">
+      <h2>Research plan &amp; credit balance</h2>
+      <div id="plan-info" class="muted">—</div>
+      <table>
+        <tr><th>World</th><th>Tick</th><th>Observation credits</th>
+            <th>Cost / chunk / sim-minute</th><th>Max concurrent chunks</th></tr>
+        <tr><td id="w-world">—</td><td id="w-tick">—</td><td id="w-credits">—</td>
+            <td id="w-cost">—</td><td id="w-max">—</td></tr>
+      </table>
+      <p class="muted">Live monitoring pauses automatically when credits run out; already-captured data and completed-run snapshots remain available.</p>
+    </div>
+
+    <div class="card">
+      <h2>Live chunk monitoring (observation credits)</h2>
+      <p class="muted">Chunks shown for the current world viewport. Select chunks to monitor; each monitored chunk deducts credits per simulated minute (1 tick = 1 sim minute).</p>
+      <div id="chunk-grid" class="muted">Load a viewport first (see below).</div>
+      <div class="row" style="margin-top:.6rem">
+        <button class="btn" id="monitor-btn">Monitor selected</button>
+        <button class="btn ghost" id="clear-monitor-btn">Clear monitoring</button>
+      </div>
+      <div id="monitor-log" class="muted"></div>
+    </div>
+
+    <div class="card">
+      <h2>Viewport → chunk grid</h2>
+      <div class="row">
+        <input id="bounds" placeholder='{"minX":0,"maxX":2400,"minY":0,"maxY":2400}' />
+        <button class="btn ghost" id="load-bounds-btn">Load chunks</button>
+      </div>
+      <pre id="chunk-counts">—</pre>
+    </div>
+
+    <div class="card">
+      <h2>Observation credit ledger</h2>
+      <pre id="ledger">—</pre>
+    </div>
+
+    <div class="card">
+      <h2>Export completed runs (free)</h2>
+      <p class="muted">Full snapshot download for finished runs — never consumes observation credits.</p>
+      <div class="row">
+        <select id="save-select"></select>
+        <button class="btn" id="export-btn">Export snapshot</button>
+      </div>
+    </div>
+
+    <script>
+      const S = (id) => document.getElementById(id);
+      const statusEl = S("status");
+      let token = localStorage.getItem("og_session_token") || "";
+      let selected = new Set();
+      S("token").value = token;
+      function setStatus(t) { statusEl.textContent = t; }
+      async function api(path, opts) {
+        const res = await fetch(path, opts);
+        const data = await res.json().catch(() => ({}));
+        return { ok: res.ok, data };
+      }
+      function tpath(path, extra) {
+        const q = new URLSearchParams({ token });
+        if (extra) Object.entries(extra).forEach(([k, v]) => { if (v !== undefined && v !== null) q.set(k, v); });
+        return path + "?" + q.toString();
+      }
+      async function refresh() {
+        if (!token) { setStatus("no session token"); return; }
+        const me = await api(tpath("/api/auth/me"));
+        if (!me.ok) { setStatus("session invalid — log in on the landing page"); return; }
+        const bal = await api(tpath("/api/researcher/balance"));
+        const worlds = await api(tpath("/api/researcher/worlds"));
+        const ledger = await api(tpath("/api/researcher/ledger"));
+        S("plan-info").textContent = `${me.data.username} — ${me.data.research_plan_label}`;
+        S("w-world").textContent = worlds.data.world_seed ?? "—";
+        S("w-tick").textContent = worlds.data.tick ?? "—";
+        S("w-credits").textContent = bal.data.observation_credits ?? "—";
+        S("w-cost").textContent = bal.data.can_live_monitor ? (bal.data.per_chunk_per_minute_cost ?? 2) : "n/a (plan)";
+        S("w-max").textContent = bal.data.max_concurrent_chunks ?? 0;
+        S("ledger").textContent = JSON.stringify(ledger.data.ledger || [], null, 1);
+        const active = bal.data.active_monitor_chunks || [];
+        S("monitor-log").textContent = "monitoring: " + (active.length ? active.join(", ") : "none");
+        active.forEach((c) => selected.add(c));
+        const saves = worlds.data.saves || [];
+        const sel = S("save-select");
+        sel.innerHTML = "";
+        saves.forEach((s) => { const o = document.createElement("option"); o.value = s; o.textContent = s; sel.appendChild(o); });
+        if (saves.length) S("export-btn").disabled = false; else S("export-btn").disabled = true;
+      }
+      async function loadChunks() {
+        if (!token) return;
+        let bounds;
+        try { bounds = JSON.parse(S("bounds").value || '{"minX":0,"maxX":2400,"minY":0,"maxY":2400}'); }
+        catch (_e) { setStatus("bad bounds JSON"); return; }
+        const r = await api(tpath("/api/researcher/chunks", { bounds: JSON.stringify(bounds) }));
+        const counts = r.data.chunks || {};
+        const grid = S("chunk-grid");
+        grid.innerHTML = "";
+        Object.keys(counts).sort().forEach((ck) => {
+          const chip = document.createElement("span");
+          chip.className = "chunk-chip" + (selected.has(ck) ? " sel" : "");
+          chip.textContent = `${ck} (${counts[ck]})`;
+          chip.addEventListener("click", () => {
+            if (selected.has(ck)) selected.delete(ck); else selected.add(ck);
+            chip.classList.toggle("sel", selected.has(ck));
+          });
+          grid.appendChild(chip);
+        });
+        S("chunk-counts").textContent = JSON.stringify(counts, null, 1);
+      }
+      S("bind-btn").addEventListener("click", () => {
+        token = S("token").value.trim();
+        localStorage.setItem("og_session_token", token);
+        refresh();
+      });
+      S("refresh-btn").addEventListener("click", refresh);
+      S("load-bounds-btn").addEventListener("click", loadChunks);
+      S("monitor-btn").addEventListener("click", async () => {
+        const r = await api("/api/researcher/monitor", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token, chunk_keys: [...selected] }),
+        });
+        setStatus(r.ok ? r.data.message : "monitor rejected: " + r.data.detail);
+        refresh();
+      });
+      S("clear-monitor-btn").addEventListener("click", async () => {
+        await api("/api/researcher/monitor", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
+        selected.clear(); refresh();
+      });
+      S("export-btn").addEventListener("click", async () => {
+        const sid = S("save-select").value;
+        if (!sid) return;
+        const r = await fetch("/api/researcher/export", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token, save_id: sid }),
+        });
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          setStatus("export failed: " + (err.detail || r.status));
+          return;
+        }
+        const blob = await r.blob();
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = sid + ".json.gz";
+        a.click();
+        URL.revokeObjectURL(a.href);
+        setStatus("snapshot exported");
+      });
+      refresh();
+      loadChunks();
+    </script>
+  </div>
+</body>
+</html>

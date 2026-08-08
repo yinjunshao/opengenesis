@@ -2,96 +2,133 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>OpenGenesis debug canvas</title>
-  <link rel="icon" href="data:," />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenGenesis — Civilization Simulation</title>
   <link rel="stylesheet" href="style.css" />
+  <style>
+    body { font-family: system-ui, sans-serif; background: #101418; color: #d8dde3;
+           margin: 0; padding: 2rem; line-height: 1.5; }
+    .wrap { max-width: 860px; margin: 0 auto; }
+    header h1 { font-size: 2rem; margin-bottom: .25rem; }
+    header p { color: #9aa4ad; margin-top: 0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+            gap: 1rem; margin: 2rem 0; }
+    .card { background: #1a2027; border: 1px solid #2a333d; border-radius: 10px;
+            padding: 1.2rem; }
+    .card h2 { margin-top: 0; font-size: 1.1rem; }
+    .card p { color: #9aa4ad; font-size: .9rem; }
+    .card a, .card button { display: inline-block; margin-top: .5rem; }
+    .btn { background: #2f6f4f; color: #fff; border: 0; border-radius: 6px;
+           padding: .55rem 1rem; font-size: .9rem; cursor: pointer; text-decoration: none; }
+    .btn.ghost { background: #2a333d; color: #d8dde3; }
+    label { display: block; margin: .6rem 0 .2rem; font-size: .85rem; color: #9aa4ad; }
+    input { width: 100%; box-sizing: border-box; padding: .45rem .6rem; border-radius: 6px;
+            border: 1px solid #2a333d; background: #14191f; color: #d8dde3; }
+    .row { display: flex; gap: .6rem; align-items: center; }
+    #status { color: #7ecba1; font-size: .85rem; min-height: 1.2em; margin-top: .5rem; }
+    .muted { color: #6b7680; font-size: .8rem; }
+    hr { border: 0; border-top: 1px solid #2a333d; margin: 1.5rem 0; }
+    pre { background: #14191f; border: 1px solid #2a333d; border-radius: 8px;
+          padding: .8rem; font-size: .78rem; overflow-x: auto; color: #b8c4cc; }
+  </style>
 </head>
 <body>
-  <header>
-    <h1>OpenGenesis — debug canvas</h1>
-    <div class="controls">
-      <button id="btn-start">Start simulation</button>
-      <button id="btn-stop" disabled>Stop</button>
-      <label>Scale
-        <input id="scale-slider" type="range" min="4" max="64" value="16" />
-        <span id="scale-label">16 px/m</span>
-      </label>
-      <label>Projection
-        <input id="proj-slider" type="range" min="0" max="1" value="0" step="0.01" />
-        <span id="proj-label">top-down</span>
-      </label>
-      <!-- Occlusion mitigation (Project Zomboid-style work-arounds; the
-           simulation backend is untouched — this is pure frontend view) -->
-      <label title="Clip away structures above this Z (meters); 0 = off">
-        Z-clip
-        <input id="zclip-slider" type="range" min="0" max="60" value="0" step="0.5" />
-        <span id="zclip-label">off</span>
-      </label>
-      <label title="Fade structure sprites so entities behind them show through">
-        Structure opacity
-        <input id="alpha-slider" type="range" min="5" max="100" value="100" step="5" />
-        <span id="alpha-label">100%</span>
-      </label>
-      <label title="Overlay a green tint on chunks with high wild-plant biomass (seasonal cycle)">
-        Biomass tint
-        <input id="biomass-tint" type="checkbox" checked />
-      </label>
-      <label title="Overlay active weather hazards: smoke for wildfire, water for flood, rain for storm">
-        Hazard overlay
-        <input id="hazard-overlay" type="checkbox" checked />
-      </label>
-      <label title="Overlay faint social-group territory bounding boxes">
-        Group overlay
-        <input id="group-overlay" type="checkbox" checked />
-      </label>
-      <label title="Overlay faint circles on active inter-group conflicts">
-        Conflict overlay
-        <input id="conflict-overlay" type="checkbox" checked />
-      </label>
-      <label title="Overlay faint links between agents with pending trades">
-        Trade overlay
-        <input id="trade-overlay" type="checkbox" checked />
-      </label>
-      <span class="controls-sep"></span>
-      <button id="save-world-btn" title="Serialize the current world to a snapshot file">Save World</button>
-      <button id="load-world-btn" title="Load a saved world snapshot (stops any running sim)">Load World</button>
-      <select id="save-list" title="Snapshot files on the server"></select>
-      <span class="controls-sep"></span>
-      <button id="avatar-spawn-btn" title="Spawn a human-controlled avatar agent">Spawn Human Avatar</button>
-      <button id="avatar-despawn-btn" title="Despawn the most recent human avatar">Despawn Avatar</button>
-      <input id="avatar-key" type="password" placeholder="custom API key (optional)" title="Avatar's own API key; world default used when empty" />
-      <input id="avatar-model" type="text" placeholder="model id (optional)" title="Model identifier for the avatar's brain" />
-      <input id="avatar-seed" type="text" placeholder="trait seed (optional hex)" title="Optional deterministic trait seed (hex, >=8 chars)" />
-      <label title="Reserved — Terraria-style layered side-scroller (not implemented)">
-        View
-        <select id="view-mode" disabled>
-          <option selected>Top-down / isometric</option>
-          <option>Layered side-scroller (reserved)</option>
-        </select>
-      </label>
-      <span class="status" id="status-text">idle</span>
-      <span class="tick">tick <b id="tick-counter">0</b></span>
-    </div>
-  </header>
+  <div class="wrap">
+    <header>
+      <h1>OpenGenesis</h1>
+      <p>Seed-deterministic multi-agent civilization simulation — LLM-invented culture on top of hard physical, ecological &amp; social rules.</p>
+    </header>
 
-  <main>
-    <div class="canvas-wrap">
-      <canvas id="world-canvas"></canvas>
-      <div id="tooltip" class="tooltip hidden"></div>
+    <div class="grid">
+      <div class="card">
+        <h2>Spectate</h2>
+        <p>Read-only live view of public simulation instances. No account required; cannot spawn agents or modify the world.</p>
+        <a class="btn ghost" href="canvas.html">Open spectator canvas</a>
+      </div>
+      <div class="card" id="account-card">
+        <h2>Register / Login</h2>
+        <p>Create an account to bring your own LLM model, build characters and spawn agents.</p>
+        <form id="auth-form">
+          <label>Username</label>
+          <input id="auth-username" autocomplete="username" />
+          <label>Password</label>
+          <input id="auth-password" type="password" autocomplete="current-password" />
+          <div class="row" style="margin-top:.7rem">
+            <button class="btn" type="submit" id="auth-submit">Register</button>
+            <button class="btn ghost" type="button" id="auth-login-btn">Login</button>
+          </div>
+        </form>
+        <div id="status"></div>
+      </div>
+      <div class="card" id="portal-card" style="display:none">
+        <h2>User Portal</h2>
+        <p id="portal-who"></p>
+        <a class="btn" href="canvas.html">Open canvas &amp; spawn</a>
+        <a class="btn ghost" href="researcher.html">Researcher portal</a>
+        <div class="row" style="margin-top:.7rem">
+          <button class="btn ghost" type="button" id="logout-btn">Logout</button>
+        </div>
+      </div>
     </div>
-    <aside class="panels">
-      <section class="panel">
-        <h2>Event log</h2>
-        <ul id="event-log" class="log"></ul>
-      </section>
-      <section class="panel">
-        <h2>Notable highlights</h2>
-        <ul id="highlight-feed" class="log highlights"></ul>
-      </section>
-    </aside>
-  </main>
 
-  <script src="canvas.js"></script>
-  <script src="canvas_e2e_test.js"></script>
+    <hr />
+    <h2>Bring your own model</h2>
+    <p class="muted">Logged-in users can supply their own API endpoint / key / model when spawning an agent (character-building credits tune spawn-time traits only — no god-mode).</p>
+
+    <hr />
+    <h2>About</h2>
+    <p class="muted">This is a research sandbox: tiers and credits gate <em>extra capabilities</em> (character tuning, live research monitoring), never basic spectate or bring-your-own-agent. Completed runs are always snapshot-exportable for reproducibility.</p>
+
+    <script>
+      const S = (id) => document.getElementById(id);
+      const statusEl = S("status");
+      const KEY = "og_session_token";
+      function setStatus(t) { statusEl.textContent = t; }
+      async function post(path, body) {
+        const res = await fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body || {}),
+        });
+        const data = await res.json().catch(() => ({}));
+        return { ok: res.ok, data };
+      }
+      async function refreshPortal() {
+        const token = localStorage.getItem(KEY);
+        if (!token) return;
+        const res = await fetch("/api/auth/me?token=" + encodeURIComponent(token));
+        if (!res.ok) { localStorage.removeItem(KEY); return; }
+        const me = await res.json();
+        S("portal-who").textContent =
+          `Logged in as ${me.username} — ${me.tier_label} / ${me.research_plan_label}. ` +
+          `Character credits: ${me.character_credits}. Observation credits: ${me.observation_credits}.`;
+        S("account-card").style.display = "none";
+        S("portal-card").style.display = "";
+      }
+      S("auth-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const body = { username: S("auth-username").value, password: S("auth-password").value };
+        const r = await post("/api/auth/register", body);
+        setStatus(r.ok ? "registered — logging in" : "register failed: " + r.data.detail);
+        if (r.ok) {
+          const l = await post("/api/auth/login", body);
+          if (l.ok) { localStorage.setItem(KEY, l.data.token); refreshPortal(); setStatus("logged in"); }
+        }
+      });
+      S("auth-login-btn").addEventListener("click", async () => {
+        const body = { username: S("auth-username").value, password: S("auth-password").value };
+        const l = await post("/api/auth/login", body);
+        if (l.ok) { localStorage.setItem(KEY, l.data.token); refreshPortal(); setStatus("logged in"); }
+        else setStatus("login failed: " + l.data.detail);
+      });
+      S("logout-btn").addEventListener("click", async () => {
+        const token = localStorage.getItem(KEY);
+        if (token) await post("/api/auth/logout", { token });
+        localStorage.removeItem(KEY);
+        location.reload();
+      });
+      refreshPortal();
+    </script>
+  </div>
 </body>
 </html>
