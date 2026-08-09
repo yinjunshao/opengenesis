@@ -239,6 +239,88 @@ class StartRequest(BaseModel):
     amplitude: Optional[float] = Field(default=None, ge=0.4, le=2.5)
 
 
+# ── user trait tuner (character-point spawn modal) ──────────────────────
+import math
+
+TRAIT_KEYS = ("physique", "endurance", "fortitude",
+              "vigilance", "cunning", "sociability")
+TRAIT_RANGE_MIN, TRAIT_RANGE_MAX = -5, 5
+MAX_TRAIT_BUDGET = 20
+
+# trait → (slope, clamp_min, clamp_max): multiplier = 1.0 + value * slope
+TRAIT_MULT_TABLE = {
+    "physique":    (0.08, 0.6, 1.4),
+    "endurance":   (-0.07, 0.65, 1.35),
+    "fortitude":   (0.09, 0.55, 1.45),
+    "vigilance":   (0.08, 0.6, 1.4),
+    "cunning":     (0.06, 0.7, 1.3),
+    "sociability": (0.07, 0.65, 1.35),
+}
+
+
+def trait_net_points(value: int) -> int:
+    """Point-economy formula: positive costs abs(value), negative refunds
+    floor(abs(value)/2); net = -cost + gain."""
+    value = int(value)
+    if value >= 0:
+        return -abs(value)
+    return math.floor(abs(value) / 2)
+
+
+def total_trait_points(trait_points: dict) -> int:
+    return sum(trait_net_points(v) for v in trait_points.values())
+
+
+def trait_multipliers(trait_points: dict) -> dict[str, float]:
+    """Trait value → engine baseline multiplier, per-trait clamped."""
+    out = {}
+    for trait, (slope, lo, hi) in TRAIT_MULT_TABLE.items():
+        v = int(trait_points.get(trait, 0))
+        mult = 1.0 + v * slope
+        out[trait] = round(max(lo, min(hi, mult)), 4)
+    return out
+
+
+def validate_spawn_request(agent_name: str,
+                           trait_points: dict) -> Optional[str]:
+    """Full server-side validation for /api/user/spawn_agent.
+
+    Returns None when valid, else the human-readable 400 detail string.
+    This is the single source of truth the route uses — the frontend
+    point preview is UX only and CANNOT bypass these rules.
+    """
+    name = (agent_name or "").strip()
+    if not name:
+        return "agent name cannot be empty"
+    if len(name) > 32:
+        return "agent name must be 32 characters or fewer"
+    if set(trait_points.keys()) != set(TRAIT_KEYS):
+        return ("trait_points must contain exactly the six traits: "
+                + ", ".join(TRAIT_KEYS))
+    for k, v in trait_points.items():
+        if not (TRAIT_RANGE_MIN <= v <= TRAIT_RANGE_MAX):
+            return (f"trait '{k}' value {v} is out of range "
+                    f"{TRAIT_RANGE_MIN}..{TRAIT_RANGE_MAX}")
+    total = total_trait_points(trait_points)
+    if total > MAX_TRAIT_BUDGET:
+        return "Point budget exceeded. Maximum total is 20."
+    if total < 0:
+        return "Point budget cannot be negative."
+    return None
+
+
+class UserAgentSpawnRequest(BaseModel):
+    """POST /api/user/spawn_agent body — character-point trait tuner.
+
+    Frontend point preview is UX only; every rule below is re-validated
+    server-side, so a tampered payload cannot bypass the budget."""
+    agent_name: str
+    trait_points: dict[str, int]
+    world_id: str = ""
+
+    model_config = {"extra": "forbid"}
+
+
 class StartResponse(BaseModel):
     ok: bool
     message: str = ""

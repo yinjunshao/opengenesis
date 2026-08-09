@@ -81,6 +81,10 @@ class AgentRuntimeState(BaseModel, extra="forbid"):
 
     position: dict[str, float] = Field(default_factory=lambda: {"x": 0.0, "y": 0.0})
     vision_radius_base: float = Field(default=25.0, ge=1.0)
+    # innate birth baselines from the user trait tuner (trait → multiplier,
+    # 1.0 = neutral). Applied ONLY to user-spawned agents at construction —
+    # native NPC agents stay seed-deterministic. Never mutates global config.
+    innate_traits: dict[str, float] = Field(default_factory=dict)
     movement_intent: Optional[str] = None
     # hunting mishaps (dangerous prey) — additive, never fatal
     injuries: int = Field(default=0, ge=0)

@@ -31,6 +31,9 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from api.schemas import (SimStatus, StartRequest, StartResponse, StatusMessage,
+                         UserAgentSpawnRequest, TRAIT_KEYS, TRAIT_RANGE_MIN,
+                         TRAIT_RANGE_MAX, MAX_TRAIT_BUDGET, total_trait_points,
+                         trait_multipliers, validate_spawn_request,
                          WorldLoadRequest)
 from api.simulation_worker import SimulationWorker, _WORKER
 
@@ -301,6 +304,40 @@ async def api_agent_inventory(agent_id: str, request: Request) -> dict:
             "inventory": dump.get("inventory", []),
             "vitals": dump.get("vitals"),
             "position": dump.get("position")}
+
+
+@app.post("/api/user/spawn_agent")
+async def api_user_spawn_agent(request: Request,
+                               req: UserAgentSpawnRequest) -> dict:
+    """User spawn-agent modal (character-point trait tuner).
+
+    Auth: valid X-Session-Token required (401). Every validation rule is
+    enforced server-side — the frontend point preview is UX only, so a
+    tampered payload cannot bypass the 20-point budget.
+    """
+    from api.auth.user_store import get_store
+    token = request.headers.get("X-Session-Token", "")
+    user = get_store().validate_session(token) if token else None
+    if user is None:
+        raise HTTPException(status_code=401, detail="valid session required")
+
+    err = validate_spawn_request(req.agent_name, req.trait_points)
+    if err is not None:
+        raise HTTPException(status_code=400, detail=err)
+
+    mults = trait_multipliers(req.trait_points)
+    name = req.agent_name.strip()
+    ok, msg, aid, pos = worker.spawn_user_agent(
+        req.world_id, name, mults, owner_id=user["id"])
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    try:
+        get_store().record_user_agent(user["id"], aid,
+                                      req.world_id or "default",
+                                      trait_seed="")
+    except Exception:  # noqa: BLE001 — binding must not fail the spawn
+        pass
+    return {"agent_id": aid, "agent_name": name, "spawn_pos": pos}
 
 
 @app.websocket("/ws")

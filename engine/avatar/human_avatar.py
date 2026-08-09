@@ -28,6 +28,7 @@ class HumanAvatarConfig(BaseModel, extra="forbid"):
     custom_api_endpoint: str = ""
     custom_api_key: str = ""
     model_identifier: str = ""
+    name: str = ""   # user-given agent name (spawn-agent modal)
     seed_traits_override: Optional[str] = Field(
         default=None, description="hex seed (>=8 chars) for deterministic "
                                   "congenital traits; None = seed-derived")
@@ -80,6 +81,8 @@ def spawn_human_avatar(world, config: HumanAvatarConfig,
                                   config.seed_traits_override),
         memory_config=MemoryConfig(),
         prompt_budget=PromptBudgetConfig())
+    if config.name:
+        life.agent_name = config.name
     lives = getattr(world, "_avatar_lives", None)
     if lives is None:
         lives = {}

@@ -146,6 +146,65 @@ main {
 }
 .hidden { display: none; }
 
+/* ── spawn-agent modal (character-point trait tuner) ── */
+#spawn-agent-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(10, 12, 16, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 40;
+}
+#spawn-agent-modal.hidden { display: none; }   /* must beat display:flex */
+.spawn-card {
+  background: #1a2027;
+  border: 1px solid #3a4654;
+  border-radius: 12px;
+  max-width: 560px;
+  width: 92%;
+  max-height: 84vh;
+  overflow: auto;
+  padding: 14px 16px;
+  color: #d8dde3;
+  font-size: 12.5px;
+}
+.spawn-card h3 { margin: 0 0 8px; }
+.spawn-card label { display: block; margin: 8px 0 4px; color: #9aa4ad; }
+.spawn-card input[type="text"] {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid #2a333d;
+  background: #14191f;
+  color: #d8dde3;
+}
+.point-counter { margin: 8px 0 4px; font-weight: 600; }
+.spawn-warn { color: #ff6b6b; margin-left: 8px; font-weight: 600; }
+.trait-row {
+  display: grid;
+  grid-template-columns: 96px 1fr 36px;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0;
+}
+.trait-row input[type="range"] { width: 100%; }
+.trait-val { text-align: right; font-weight: 600; color: #7ecba1; }
+.trait-desc { grid-column: 2 / 4; font-size: 11px; color: #9fb4c8; margin-top: -4px; }
+.spawn-error { color: #ff6b6b; min-height: 1.1em; margin-top: 6px; font-size: 12px; }
+.modal-buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; }
+.modal-buttons button {
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 0;
+  cursor: pointer;
+  background: #2f6f4f;
+  color: #fff;
+}
+.modal-buttons button:disabled { opacity: 0.45; cursor: not-allowed; }
+#spawn-cancel { background: #3a4654; }
+
 .panels {
   flex: 0 0 340px;
   display: flex;

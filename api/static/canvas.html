@@ -58,6 +58,7 @@
       <button id="save-world-btn" title="Serialize the current world to a snapshot file">Save World</button>
       <span class="controls-sep"></span>
       <button id="avatar-spawn-btn" title="Spawn a human-controlled avatar agent (camera locks onto it)">Spawn Human Avatar</button>
+      <button id="spawn-agent-btn" title="Open the character-point trait tuner — spawn your own agent with custom traits">Spawn New Agent (traits)</button>
       <button id="avatar-despawn-btn" title="Despawn the most recent human avatar">Despawn Avatar</button>
       <input id="avatar-key" type="password" placeholder="custom API key (optional)" title="Avatar's own API key; world default used when empty" />
       <input id="avatar-endpoint" type="text" placeholder="endpoint e.g. https://openrouter.ai/api/v1" title="API endpoint for the avatar's brain (required with a custom key)" />
@@ -105,6 +106,26 @@
       </section>
     </aside>
   </main>
+
+  <!-- ── user spawn-agent modal (character-point trait tuner) ── -->
+  <div id="spawn-agent-modal" class="hidden">
+    <div class="spawn-card">
+      <h3>Spawn Your Agent</h3>
+      <label>Agent Name:</label>
+      <input id="agent-name-input" maxlength="32" type="text"
+             placeholder="Enter name" />
+      <div class="point-counter">
+        Points: <span id="current-points">0</span> / 20
+        <span id="point-warning" class="spawn-warn hidden">Over budget!</span>
+      </div>
+      <div id="trait-rows"></div>
+      <div id="spawn-error-text" class="spawn-error"></div>
+      <div class="modal-buttons">
+        <button id="spawn-cancel">Cancel</button>
+        <button id="spawn-submit" disabled>Spawn Agent</button>
+      </div>
+    </div>
+  </div>
 
   <script src="canvas.js"></script>
   <script src="canvas_e2e_test.js"></script>

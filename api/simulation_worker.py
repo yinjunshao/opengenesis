@@ -408,6 +408,87 @@ class SimulationWorker:
             return []
 
     # ------------------------------------------------------------- avatars
+    def _find_safe_spawn(self) -> Optional[dict]:
+        """Safe spawn position near the centroid of recently loaded chunks.
+
+        Rejects deep water / quicksand / bog cells and steep slopes.
+        Deterministic scan (no world-state mutation).
+        """
+        try:
+            import math as _m
+            ctx = getattr(self, "_ctx", None)
+            if ctx is None:
+                return None
+            terrain = (getattr(ctx, "terrain", None)
+                       or getattr(getattr(ctx, "world_map", None),
+                                  "terrain", None))
+            if terrain is None:
+                return None
+            chunks = list(getattr(terrain, "explored_chunks", None)
+                          or [(0, 0)])
+            recent = chunks[-8:] or [(0, 0)]
+            cx = _m.fsum(c[0] for c in recent) / len(recent)
+            cy = _m.fsum(c[1] for c in recent) / len(recent)
+            bad = ("deep_water", "quicksand", "bog")
+            for attempt in range(100):
+                ox = (_m.sin(attempt * 12.9898) * 43758.5453) % 1.0
+                oy = (_m.cos(attempt * 78.233) * 12543.11) % 1.0
+                wx = cx * 64.0 + (ox - 0.5) * 64.0
+                wy = cy * 64.0 + (oy - 0.5) * 64.0
+                try:
+                    surf = terrain.surface_at(wx, wy).surface_material
+                except Exception:  # noqa: BLE001
+                    continue
+                if surf in bad:
+                    continue
+                z = terrain.ground_z(wx, wy)
+                dz = max(abs(z - terrain.ground_z(wx + 3, wy)),
+                         abs(z - terrain.ground_z(wx - 3, wy)),
+                         abs(z - terrain.ground_z(wx, wy + 3)),
+                         abs(z - terrain.ground_z(wx, wy - 3)))
+                if dz > 2.0:
+                    continue   # steep slope
+                return {"x": round(wx, 3), "y": round(wy, 3),
+                        "z": round(z, 3)}
+            return None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def spawn_user_agent(self, world_id: str, agent_name: str,
+                         trait_multipliers: dict,
+                         owner_id: int | None = None,
+                         ) -> tuple[bool, str, str, dict]:
+        """Spawn a user agent with trait multipliers as innate birth
+        baselines.
+
+        Multipliers apply ONLY to this user-spawned agent (stored on the
+        agent instance; vigilance also scales its vision radius). Native
+        NPC agents stay seed-deterministic and global config is untouched.
+
+        Returns (ok, message, agent_id, spawn_pos{x,y,z}).
+        """
+        # NOTE: no `with self._lock` here — spawn_avatar takes the lock
+        # itself (plain non-reentrant threading.Lock); the running check is
+        # re-validated inside spawn_avatar under the lock.
+        if not self.is_running() or self._world is None:
+            return False, "simulation is not running", "", {}
+        pos = self._find_safe_spawn()
+        if pos is None:
+            return False, ("no safe spawn position found near the "
+                           "loaded world"), "", {}
+        ok, msg, aid = self.spawn_avatar(
+            {"spawn_position": pos,
+             "name": (agent_name or "")[:32]},
+            owner_id=owner_id)
+        if not ok:
+            return False, msg, "", {}
+        life = (self._world._avatar_lives or {}).get(aid)
+        if life is not None:
+            life.runtime.innate_traits = dict(trait_multipliers or {})
+            vm = float((trait_multipliers or {}).get("vigilance", 1.0))
+            life.runtime.vision_radius_base = round(25.0 * vm, 2)
+        return True, "agent spawned", aid, pos
+
     def spawn_avatar(self, config: dict,
                      owner_id: int | None = None) -> tuple[bool, str, str]:
         """Spawn a human-controlled avatar into the RUNNING world.

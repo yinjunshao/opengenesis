@@ -157,6 +157,10 @@
   }
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && followId) unlockFollow();
+    if (e.key === "Escape" && tooltipPinned) {
+      tooltipPinned = false;
+      tooltip.classList.add("hidden");
+    }
   });
   // search by agent uuid / name → lock camera onto the match
   function locateAgent(query) {
@@ -1039,6 +1043,8 @@
   const DEBUG_MODE = new URLSearchParams(location.search).get("debug") === "1";
   let tooltipResearchId = null;   // set while hovering a research marker
   let tooltipAgentId = null;      // set while hovering an agent
+  let tooltipPinned = false;      // click-on-agent pins the tooltip open
+  let lastHover = null;           // last mousemove hit (for click-to-pin)
 
   function clampTip(x, y, rect) {
     const pad = 8, tw = 320, th = 240;
@@ -1071,6 +1077,7 @@
   }
 
   canvas.addEventListener("mousemove", (ev) => {
+    if (tooltipPinned) return;   // pinned tooltip: ignore hover until unpinned
     const s = scale();
     const rect = canvas.getBoundingClientRect();
     const mx = (ev.clientX - rect.left) * (canvas.width / rect.width);
@@ -1117,6 +1124,7 @@
     }
     tooltipResearchId = hit && hit.r ? hit.id : null;
     tooltipAgentId = hit && hit.a ? hit.id : null;
+    lastHover = hit;
     if (hit) {
       let html;
       if (hit.r) {
@@ -1197,18 +1205,6 @@
   // Delegated on document: the owner link lives in the tooltip DOM (a
   // sibling of the canvas), so a canvas-only listener never saw its clicks.
   document.addEventListener("click", async (ev) => {
-    if (tooltipResearchId) {
-      const r = researchRecords.get(tooltipResearchId);
-      if (r) {
-        openModal(`📜 ${r.title}`,
-          `<p><b>Completed:</b> tick ${r.tick_completed}</p>` +
-          `<p><b>Author:</b> ${esc(r.researcher || "unknown")}</p>` +
-          `<p><b>Position:</b> (${r.x.toFixed(1)}, ${r.y.toFixed(1)}, ${r.z.toFixed(1)})</p>` +
-          `<p>${esc(r.summary)}</p>` +
-          (DEBUG_MODE ? `<p class="muted">uid: ${esc(tooltipResearchId)}</p>` : ""));
-      }
-      return;
-    }
     if (ev.target && ev.target.id === "tip-owner-inv") {
       ev.preventDefault();
       try {
@@ -1226,6 +1222,28 @@
       }
       return;
     }
+    if (tooltipResearchId) {
+      const r = researchRecords.get(tooltipResearchId);
+      if (r) {
+        openModal(`📜 ${r.title}`,
+          `<p><b>Completed:</b> tick ${r.tick_completed}</p>` +
+          `<p><b>Author:</b> ${esc(r.researcher || "unknown")}</p>` +
+          `<p><b>Position:</b> (${r.x.toFixed(1)}, ${r.y.toFixed(1)}, ${r.z.toFixed(1)})</p>` +
+          `<p>${esc(r.summary)}</p>` +
+          (DEBUG_MODE ? `<p class="muted">uid: ${esc(tooltipResearchId)}</p>` : ""));
+      }
+      return;
+    }
+    // any other click: unpin + hide the tooltip — UNLESS the click lands
+    // on an agent, which pins its tooltip open (stay until click elsewhere
+    // or Esc)
+    tooltipPinned = false;
+    if (ev.target === canvas && lastHover && lastHover.a) {
+      tooltipPinned = true;
+      tooltip.classList.toggle("interactive", true);
+      return;
+    }
+    tooltip.classList.add("hidden");
   });
 
   // minimal modal helper
@@ -1242,7 +1260,173 @@
   });
   // interactive tooltips (owner link) stay open until the cursor leaves
   // the tooltip, a click lands elsewhere, or the user moves off the agent
-  tooltip.addEventListener("mouseleave", () => tooltip.classList.add("hidden"));
+  // (pinned tooltips survive mouseleave — they close on click-elsewhere/Esc)
+  tooltip.addEventListener("mouseleave", () => {
+    if (!tooltipPinned) tooltip.classList.add("hidden");
+  });
+
+  // ── spawn-agent modal (character-point trait tuner) ──
+  const SPAWN_TRAITS = [
+    ["physique", "Physique", {
+      "-5": "Very fragile; small wounds become serious easily.",
+      "-2": "Frail; injuries hurt more.",
+      "0": "Average physique.",
+      "2": "Sturdy; takes less harm from wounds.",
+      "5": "Very tough; greatly reduced injury risk."}],
+    ["endurance", "Endurance", {
+      "-5": "Very delicate body; needs constant food and water.",
+      "-2": "Poor stamina; grows hungry and thirsty faster.",
+      "0": "Normal endurance.",
+      "2": "Hardy; resists fatigue from lack of food/water.",
+      "5": "Incredible stamina; hunger and thirst advance very slowly."}],
+    ["fortitude", "Fortitude", {
+      "-5": "Very weak constitution; infections are highly dangerous.",
+      "-2": "Susceptible to sickness; wounds heal slower.",
+      "0": "Average resilience.",
+      "2": "Robust; recovers faster from sickness and wounds.",
+      "5": "Exceptional disease resistance; rarely falls ill."}],
+    ["vigilance", "Vigilance", {
+      "-5": "Drowsy and inattentive; poor sight, quick sleep-debt build-up.",
+      "-2": "Easily tired, shorter visual range.",
+      "0": "Normal awareness.",
+      "2": "Alert; better vision, tolerates lost sleep.",
+      "5": "Sharp senses; sees far, resists sleep deprivation well."}],
+    ["cunning", "Cunning", {
+      "-5": "Prone to mistakes; many manual attempts end in failure.",
+      "-2": "Clumsy; gather/craft more likely to fail.",
+      "0": "Ordinary ingenuity.",
+      "2": "Clever; fewer mishaps during manual work.",
+      "5": "Resourceful; higher chance gather/craft attempts succeed."}],
+    ["sociability", "Sociability", {
+      "-5": "Deeply withdrawn; being around others harms morale.",
+      "-2": "Aloof; gains little comfort from company.",
+      "0": "Neutral social disposition.",
+      "2": "Friendly; gains morale from being around others.",
+      "5": "Naturally charismatic; social interactions strongly boost morale."}],
+  ];
+  const SPAWN_DESC_KEYS = [-5, -2, 0, 2, 5];
+
+  function spawnTraitDesc(trait, val) {
+    const buckets = SPAWN_TRAITS.find((t) => t[0] === trait)[2];
+    let key = 0, best = 99;
+    SPAWN_DESC_KEYS.forEach((k) => {
+      const d = Math.abs(k - val);
+      if (d < best) { best = d; key = k; }
+    });
+    return buckets[String(key)];
+  }
+
+  // point-economy formula (frontend preview ONLY — backend re-validates):
+  // positive costs abs(val); negative refunds floor(abs(val)/2)
+  function spawnNetPoints(val) {
+    const v = parseInt(val, 10) || 0;
+    if (v >= 0) return -Math.abs(v);
+    return Math.floor(Math.abs(v) / 2);
+  }
+
+  function spawnBuildModal() {
+    const rows = document.getElementById("trait-rows");
+    rows.innerHTML = "";
+    SPAWN_TRAITS.forEach(([key, label]) => {
+      const row = document.createElement("div");
+      row.className = "trait-row";
+      row.innerHTML =
+        `<span class="trait-label">${label}</span>` +
+        `<input type="range" min="-5" max="5" value="0" step="1" ` +
+        `data-trait="${key}">` +
+        `<span class="trait-val">0</span>` +
+        `<div class="trait-desc">${SPAWN_TRAITS[0][2]["0"]}</div>`;
+      rows.appendChild(row);
+    });
+    rows.querySelectorAll("input[type=range]").forEach((sl) => {
+      sl.addEventListener("input", spawnRefresh);
+    });
+    spawnRefresh();
+  }
+
+  function spawnTraitValues() {
+    const out = {};
+    document.querySelectorAll("#trait-rows input[type=range]").forEach((sl) => {
+      out[sl.dataset.trait] = parseInt(sl.value, 10) || 0;
+    });
+    return out;
+  }
+
+  function spawnRefresh() {
+    const vals = spawnTraitValues();
+    let total = 0;
+    Object.entries(vals).forEach(([key, v]) => {
+      total += spawnNetPoints(v);
+      const row = document.querySelector(
+        `#trait-rows input[data-trait="${key}"]`).closest(".trait-row");
+      row.querySelector(".trait-val").textContent = v > 0 ? "+" + v : String(v);
+      row.querySelector(".trait-desc").textContent = spawnTraitDesc(key, v);
+    });
+    document.getElementById("current-points").textContent = total;
+    const over = total > 20;
+    document.getElementById("point-warning").classList.toggle("hidden", !over);
+    const name = document.getElementById("agent-name-input").value.trim();
+    document.getElementById("spawn-submit").disabled =
+      over || total < 0 || !name;
+  }
+
+  function spawnOpen() {
+    spawnBuildModal();
+    document.getElementById("spawn-error-text").textContent = "";
+    document.getElementById("spawn-agent-modal").classList.remove("hidden");
+  }
+
+  function spawnClose() {
+    document.getElementById("spawn-agent-modal").classList.add("hidden");
+    document.getElementById("spawn-error-text").textContent = "";
+    document.getElementById("agent-name-input").value = "";
+    document.querySelectorAll("#trait-rows input[type=range]").forEach((sl) => {
+      sl.value = 0;
+    });
+    spawnRefresh();
+  }
+
+  document.getElementById("spawn-agent-btn")
+    .addEventListener("click", spawnOpen);
+  document.getElementById("spawn-cancel")
+    .addEventListener("click", spawnClose);
+  document.getElementById("agent-name-input")
+    .addEventListener("input", spawnRefresh);
+  document.getElementById("spawn-submit").addEventListener("click", async () => {
+    const name = document.getElementById("agent-name-input").value.trim();
+    const payload = {
+      agent_name: name,
+      trait_points: spawnTraitValues(),
+      world_id: "",
+    };
+    const err = document.getElementById("spawn-error-text");
+    err.textContent = "";
+    try {
+      const res = await fetch("/api/user/spawn_agent", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Session-Token": localStorage.getItem("og_session_token") || "",
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        err.textContent = data.detail || ("HTTP " + res.status);
+        return;
+      }
+      spawnClose();
+      if (data.spawn_pos) {   // pan the camera to the spawn position
+        camX = data.spawn_pos.x;
+        camY = data.spawn_pos.y;
+      }
+      logEvent(`[spawn] ${esc(data.agent_name)} (${esc(data.agent_id)}) ` +
+               `arrived at ${Number(data.spawn_pos.x).toFixed(1)}, ` +
+               `${Number(data.spawn_pos.y).toFixed(1)}`);
+    } catch (e) {
+      err.textContent = "request failed: " + e.message;
+    }
+  });
 
   // surface material under world coords (from received chunk metadata)
   function surfaceAtWorld(wx, wy) {
