@@ -227,7 +227,8 @@ class WorldMap:
                         f"slope too steep toward {landmark.name}; "
                         "contoured along the hillside"),
                     "moved": ok, "surface_injury": surf_inj,
-                    "extra_fatigue": round(min(0.6, dz * 0.1) + surf_fat, 3)}
+                    "extra_fatigue": round(min(0.6, dz * 0.1) + surf_fat, 3),
+                    "distance_remaining": round(max(0.0, dist - speed), 1)}
         # slope penalty: ascent costs speed, descent is free
         slope_factor = 1.0 / (1.0 + 0.5 * max(0.0, dz))
         ok, nx, ny, surf_fat, surf_narr, surf_inj = self._surface_step(
@@ -238,7 +239,8 @@ class WorldMap:
                 "narrative": surf_narr or f"walked towards {landmark.name}",
                 "moved": ok, "surface_injury": surf_inj,
                 "extra_fatigue": round(min(0.6, max(0.0, dz) * 0.1) + surf_fat, 3),
-                "slope_factor": round(slope_factor, 3)}
+                "slope_factor": round(slope_factor, 3),
+                "distance_remaining": round(max(0.0, dist - speed), 1)}
 
     # ------------------------------------------------------------------ surface
     def _surface_step(self, agent_pos: dict, nx: float, ny: float,

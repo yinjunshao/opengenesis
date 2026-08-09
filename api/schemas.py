@@ -48,6 +48,11 @@ class AgentDelta(BaseModel):
     agent_id: str
     position: dict[str, float] = Field(description="float meters, continuous")
     visible_equipment: dict[str, str] = Field(default_factory=dict)
+    # public-only carried projection: item KIND → count. Raw private
+    # inventory (item internals/decay/props) is NEVER serialised to
+    # spectator websocket streams — owners fetch it via a dedicated
+    # authenticated endpoint instead.
+    visible_carried: dict[str, int] = Field(default_factory=dict)
     movement_intent: Optional[str] = None
     vitals: Optional[dict] = None   # dual-sided homeostat bars (0-100)
     alive: bool = True

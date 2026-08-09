@@ -77,13 +77,50 @@ main {
 .tooltip {
   position: absolute;
   pointer-events: none;
-  background: rgba(20, 24, 34, 0.92);
+  background: rgba(20, 24, 34, 0.94);
   color: #eee;
-  padding: 6px 8px;
-  border-radius: 4px;
+  padding: 6px 9px;
+  border-radius: 6px;
   font-size: 12px;
-  white-space: nowrap;
+  white-space: normal;
+  max-width: 320px;
   z-index: 10;
+}
+
+.entity-modal {
+  position: absolute;
+  inset: 0;
+  background: rgba(10, 12, 16, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+}
+.entity-modal-card {
+  background: #1a2027;
+  border: 1px solid #3a4654;
+  border-radius: 10px;
+  max-width: 480px;
+  width: 90%;
+  max-height: 70%;
+  overflow: auto;
+  padding: 12px 14px;
+  color: #d8dde3;
+  font-size: 12.5px;
+}
+.entity-modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+.entity-modal-head button {
+  background: transparent;
+  border: 0;
+  color: #9aa4ad;
+  font-size: 14px;
+  cursor: pointer;
 }
 .hidden { display: none; }
 

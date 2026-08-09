@@ -169,6 +169,13 @@ class AgentLifecycle:
         # transient admin influence slot (api/admin.py inject_agent_influence):
         # consumed and cleared after exactly ONE cognitive tick; never persists
         self._admin_influence: dict | None = None
+        # ── goal-sanity layer (engine-side; zero LLM cost) ──
+        # short-term intent-failure history: {action_kind, target_uid, tick,
+        # failure_reason}; feeds the failure-loop detector + cooldowns
+        self.intent_history: list[dict] = []
+        self._intent_cooldowns: dict[tuple, int] = {}   # (kind,target) → ticks
+        self._cognition_counter: int = 0    # adaptive cognition throttling
+        self._cognition_skipped: bool = False
         self.perception = PerceptionEncoder(compression="medium")
         self.memory = TieredMemorySystem(agent_id, config=memory_config)
         self.drift_guard = AntiStateDriftConsolidator(
@@ -305,6 +312,13 @@ class AgentLifecycle:
                 delta = (delta + "\n\n## Admin observation (in-world)\n"
                           + text)
             self._admin_influence = None   # consumed: never persists
+        # ── 6.2 goal-sanity feedback (engine-side failure-loop detector +
+        #    vital-critical hints) — appended to this tick's prompt context ──
+        for note in self._goal_sanity_notes(tick):
+            delta = delta + "\n\n" + note
+        self._cognition_skipped = False
+        self._intent_cooldowns = {k: v - 1 for k, v
+                                  in self._intent_cooldowns.items() if v > 1}
         # spatial perception observation from the PREVIOUS tick + any craft
         # rejection feedback — injected into this tick's user prompt
         if self._last_observation:
@@ -337,6 +351,19 @@ class AgentLifecycle:
             raw_output = ""
             brain_diag = {"retries_exhausted": True, "error_kind": "suspended",
                           "model": "dormant", "tokens_used": 0,
+                          "prompt_tokens": 0, "completion_tokens": 0,
+                          "latency_ms": 0}
+            self._llm_transcript = None
+        elif self._cognition_throttled(tick):
+            # ADAPTIVE COGNITION THROTTLING: stable agents (idle, not
+            # stressed, no recent failure-loop) skip the LLM call for some
+            # sim ticks — sim time keeps advancing and vitals keep ticking.
+            # Threat-exposed agents and agents in a detected failure-loop
+            # keep full-rate cognition (with goal-sanity warnings).
+            self._cognition_skipped = True
+            raw_output = ""
+            brain_diag = {"retries_exhausted": True, "error_kind": "throttled",
+                          "model": "throttled", "tokens_used": 0,
                           "prompt_tokens": 0, "completion_tokens": 0,
                           "latency_ms": 0}
             self._llm_transcript = None
@@ -373,7 +400,13 @@ class AgentLifecycle:
                               if getattr(self, "sleeping", False)
                               else ("dormant (owner offline — no new actions)"
                                     if getattr(self, "suspended", False)
-                                    else "idle (truncated, retries exhausted)"))
+                                    else ("idle (cognition throttled — "
+                                          "stable state)"
+                                          if getattr(self,
+                                                     "_cognition_skipped",
+                                                     False)
+                                          else "idle (truncated, retries "
+                                               "exhausted)")))
             retries_exhausted = True
         else:
             retries_exhausted = False
@@ -388,16 +421,40 @@ class AgentLifecycle:
                 if brain_response.parsed_action.kind in SUBSYSTEM_ACTION_KINDS:
                     # spatial/culture/crafting intents — resolved by the
                     # subsystem action resolver (never mapped to engine actions)
-                    res = self._resolve_subsystem_action(
-                        brain_response.parsed_action, world, tick)
-                    if res["applied"]:
-                        self.stats.actions_submitted += 1
-                        self.stats.actions_valid += 1
-                        action_outcome = res["outcome"]
-                    else:
-                        # invalid intent: graceful reject + audit warning
+                    pa = brain_response.parsed_action
+                    tgt = str(pa.target_id
+                              or (pa.parameters or {}).get("target_id")
+                              or (pa.parameters or {}).get("target")
+                              or (pa.parameters or {}).get("item_kind")
+                              or (pa.parameters or {}).get("destination")
+                              or "")
+                    ckey = (str(pa.kind.value if hasattr(pa.kind, "value")
+                                else pa.kind), tgt)
+                    if ckey in self._intent_cooldowns:
+                        # failure-loop cooldown: the exact same intent is
+                        # suppressed for a few ticks (stops token burn)
                         self.stats.actions_invalid += 1
-                        action_outcome = res["outcome"]
+                        action_outcome = (
+                            f"{pa.kind}{' on ' + tgt if tgt else ''} is on a "
+                            "short cooldown after repeated failures — choose "
+                            "a different action or target")
+                        self._record_intent_failure(pa.kind, tgt,
+                                                    "cooldown", tick)
+                    else:
+                        res = self._resolve_subsystem_action(pa, world, tick)
+                        if res["applied"]:
+                            self.stats.actions_submitted += 1
+                            self.stats.actions_valid += 1
+                            action_outcome = res["outcome"]
+                        else:
+                            # invalid intent: graceful reject + audit warning
+                            # + goal-sanity failure trace (feeds the
+                            # failure-loop detector)
+                            self.stats.actions_invalid += 1
+                            action_outcome = res["outcome"]
+                            self._record_intent_failure(
+                                pa.kind, tgt,
+                                res.get("outcome", "rejected"), tick)
                 else:
                     eng_action = self.validator.engine_action(brain_response.parsed_action)
                     if eng_action and eng_action != "idle":
@@ -652,7 +709,21 @@ class AgentLifecycle:
                 # surface hazards (bog ankle twist) → runtime injury tally
                 if res.get("surface_injury"):
                     self.runtime.injuries += 1
-                return {"applied": True, "outcome": res["narrative"]}
+                # goal-sanity: record unreachable/blocked movement failures
+                # (feeds the failure-loop detector + cooldowns)
+                if res.get("moved") is False:
+                    tgt = str(params.get("destination")
+                              or params.get("target") or "")
+                    self._record_intent_failure(
+                        "move", tgt,
+                        res.get("narrative", "blocked"), tick)
+                outcome = res["narrative"]
+                if res.get("distance_remaining") is not None:
+                    # partial-progress feedback: the LLM learns it GOT CLOSER
+                    # instead of assuming the move did nothing
+                    outcome += (f" (got closer — "
+                                f"{res['distance_remaining']:.1f} m remaining)")
+                return {"applied": True, "outcome": outcome}
             if action.kind == ActionKind.PLACE:
                 return self._resolve_place(ctx, params, world, tick)
             if action.kind == ActionKind.EQUIP:
@@ -1212,6 +1283,99 @@ class AgentLifecycle:
         except Exception as e:  # noqa: BLE001
             return {"applied": False,
                     "outcome": f"invalid: drink failed: {e}"}
+
+    def _record_intent_failure(self, action_kind, target_uid, reason,
+                               tick) -> None:
+        """Append an intent-failure trace (goal-sanity history, capped)."""
+        self.intent_history.append({
+            "action_kind": str(action_kind),
+            "target_uid": str(target_uid or ""),
+            "tick": int(tick),
+            "failure_reason": str(reason)[:80],
+        })
+        cutoff = int(tick) - 40
+        self.intent_history = [
+            h for h in self.intent_history if h["tick"] >= cutoff][-8:]
+
+    def _goal_sanity_notes(self, tick) -> list[str]:
+        """Engine-side failure-loop detector + vital-critical context hints.
+
+        Runs BEFORE the LLM prompt is built (zero LLM cost). Identical
+        (kind+target) failures: ≥3 → perception notice; ≥5 → short cooldown
+        on that exact intent (the agent cannot spam it for a few ticks).
+        Severe vital penalties → [CRITICAL CONDITION] warning. All of this
+        is CONTEXT for the LLM — nothing is hard-forced; the agent may still
+        choose to persist.
+        """
+        notes: list[str] = []
+        counts: dict[tuple, int] = {}
+        for h in self.intent_history:
+            key = (h["action_kind"], h["target_uid"])
+            counts[key] = counts.get(key, 0) + 1
+        for (kind, target), n in counts.items():
+            label = f"{kind}" + (f" on {target}" if target else "")
+            if n >= 5:
+                notes.append(
+                    f"[NOTICE] Your repeated attempts to {label} have failed "
+                    f"multiple times ({n}). This intent is on a short "
+                    f"cooldown — you cannot repeat it for the next few ticks. "
+                    f"Consider changing location, choosing a different "
+                    f"target, or switching to another action entirely.")
+                self._intent_cooldowns[(kind, target)] = 3
+            elif n >= 3:
+                notes.append(
+                    f"[NOTICE] Your repeated attempts to {label} have failed "
+                    f"multiple times ({n}). You should consider changing "
+                    f"location, choosing a different target, or switching to "
+                    f"another action entirely.")
+        ph = self.traits.physiology
+        crit = []
+        if float(getattr(ph, "body_temp_index", 50.0) or 50.0) <= 15.0:
+            crit.append("severe cold exposure")
+        if float(getattr(ph, "hunger", 50.0) or 50.0) >= 90.0:
+            crit.append("starvation danger")
+        if float(getattr(ph, "thirst", 50.0) or 50.0) >= 90.0:
+            crit.append("severe dehydration")
+        if crit:
+            notes.append(
+                "[CRITICAL CONDITION] You are suffering "
+                + " and ".join(crit)
+                + ". Continuing to attempt this action may lead to injury "
+                  "or death. Evaluate whether your current plan will address "
+                  "this danger.")
+        return notes
+
+    def _cognition_throttled(self, tick) -> bool:
+        """Adaptive cognition throttling (per-agent, not global).
+
+        Stable agents (idle / not stressed) cognize at a reduced rate (one
+        LLM call every ~3 sim ticks — sim ticks keep advancing). Agents
+        under active threat (severe vitals) or in a detected failure-loop
+        keep full-rate cognition with the goal-sanity warnings above.
+        Mock brains are never throttled (they cost nothing and tests need
+        per-tick determinism).
+        """
+        try:
+            if getattr(self, "brain_cfg", None) is None or \
+                    self.brain_cfg.brain_type == "mock":
+                return False   # mock/fake brains: no throttle (tests need
+                # per-tick determinism; fakes cost nothing)
+        except Exception:  # noqa: BLE001
+            pass
+        ph = self.traits.physiology
+        stressed = (float(getattr(ph, "body_temp_index", 50.0) or 50.0) <= 15.0
+                    or float(getattr(ph, "hunger", 50.0) or 50.0) >= 90.0
+                    or float(getattr(ph, "thirst", 50.0) or 50.0) >= 90.0
+                    or float(getattr(ph, "cumulative_injury", 0.0) or 0.0) >= 50.0)
+        if stressed:
+            self._cognition_counter = 0      # full responsiveness under threat
+            return False
+        recent_fail = sum(1 for h in self.intent_history
+                          if int(h.get("tick", 0)) >= int(tick) - 10)
+        if recent_fail >= 3:
+            return False                     # failure-loop: full rate + warnings
+        self._cognition_counter += 1
+        return self._cognition_counter % 3 != 0
 
     def _tick_sleep(self, world, tick) -> str:
         """Engine-managed sleep tick (no LLM involvement).

@@ -270,6 +270,34 @@ async def index_redirect() -> FileResponse:
 
 
 # ------------------------------------------------------------------ websocket
+@app.get("/api/agent/{agent_id}/inventory")
+async def api_agent_inventory(agent_id: str, request: Request) -> dict:
+    """OWNER-ONLY private inventory view.
+
+    Private inventory contents are NEVER sent to spectators over the
+    websocket; this dedicated endpoint requires the owner's session token
+    (X-Session-Token header) and the user_agents registry must bind the
+    agent to the requesting user. Non-owners get 403 regardless of the
+    frontend.
+    """
+    from api.auth.user_store import get_store
+    token = request.headers.get("X-Session-Token", "")
+    user = get_store().validate_session(token) if token else None
+    if user is None:
+        raise HTTPException(status_code=403, detail="owner session required")
+    if agent_id not in get_store().agents_of_user(user["id"]):
+        raise HTTPException(status_code=403,
+                            detail="you do not own this agent")
+    dump = worker.inspect_agent(agent_id)
+    if dump is None:
+        raise HTTPException(status_code=404,
+                            detail=f"no agent {agent_id} in the world")
+    return {"agent_id": agent_id,
+            "inventory": dump.get("inventory", []),
+            "vitals": dump.get("vitals"),
+            "position": dump.get("position")}
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket) -> None:
     await ws.accept()

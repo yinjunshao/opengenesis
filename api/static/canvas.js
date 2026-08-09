@@ -139,7 +139,7 @@
       }
     };
     drop(agents); drop(objects); drop(structures); drop(fauna);
-    drop(nativeEntities);
+    drop(nativeEntities); drop(researchRecords);
     hazards.forEach((h, id) => { if (!inViewport(h.x, h.y)) hazards.delete(id); });
   }
   // follow mode UI
@@ -254,6 +254,7 @@
   const projectiles = new Map();// uid -> {craft, kind, state, traj:[{x,y,z}]}
   const terrainChunks = new Map(); // "cx_cy" -> {cx, cy, grid} (8x8 heights)
   const nativeEntities = new Map(); // uid -> {category, kind, position, size, label}
+  const researchRecords = new Map(); // uid -> {x,y,z,title,summary,researcher,tick_completed}
   const fauna = new Map();       // fauna_id -> {species, x, y, z, state, count}
   const hazards = new Map();     // hazard_id -> {kind, x, y, radius, remaining}
   const groups = new Map();      // group_id -> {bounds, cohesion, tension}
@@ -324,8 +325,21 @@
       case "tick": applyTick(msg); break;
       case "status": applyStatus(msg); break;
       case "terrain": applyTerrain(msg); break;
+      case "research": applyResearch(msg); break;
       case "error": logEvent(`⚠ ${msg.message}`); break;
     }
+  }
+
+  // spatial research records (chunk-bound): markers stored in the scene
+  // graph like fauna/objects — culled by the viewport in pruneScene()
+  function applyResearch(msg) {
+    (msg.records || []).forEach((r) => researchRecords.set(r.uid, {
+      x: r.x, y: r.y, z: r.z || 0,
+      title: r.title || "untitled record",
+      summary: r.short_summary || "",
+      researcher: r.researcher_agent_id || "",
+      tick_completed: r.tick_completed || 0,
+    }));
   }
 
   // ------------------------------------------------------------ state apply
@@ -336,6 +350,7 @@
     (msg.agents || []).forEach((a) => agents.set(a.agent_id, {
       x: a.position.x, y: a.position.y, z: a.position.z || 0,
       equipment: a.visible_equipment || {}, intent: a.movement_intent || null,
+      carried: a.visible_carried || {},
       vitals: a.vitals || null, alive: a.alive !== false }));
     // first connect: frame the world's agents so the user actually SEES them
     if (!sawAnyAgent && msg.agents && msg.agents.length) {
@@ -392,12 +407,21 @@
     (msg.chunks || []).forEach((c) => terrainChunks.set(`${c.cx}_${c.cy}`, c));
     (msg.native_entities || []).forEach((n) =>
       nativeEntities.set(n.uid, n));
+    (msg.research_records || []).forEach((r) =>
+      researchRecords.set(r.uid, {
+        x: r.x, y: r.y, z: r.z || 0,
+        title: r.title || "untitled record",
+        summary: r.short_summary || "",
+        researcher: r.researcher_agent_id || "",
+        tick_completed: r.tick_completed || 0,
+      }));
   }
 
   function applyTick(msg) {
     (msg.agents || []).forEach((a) => agents.set(a.agent_id, {
       x: a.position.x, y: a.position.y, z: a.position.z || 0,
       equipment: a.visible_equipment || {}, intent: a.movement_intent || null,
+      carried: a.visible_carried || {},
       vitals: a.vitals || null, alive: a.alive !== false }));
     (msg.objects || []).forEach((o) => {
       if (o.action === "remove") objects.delete(o.uid);
@@ -685,6 +709,28 @@
       }
     });
 
+    // 1d. RESEARCH RECORD markers (spatial, chunk-bound): a small floating
+    // scroll icon — hovers above terrain, culled with the chunk like fauna
+    researchRecords.forEach((r) => {
+      const p = proj(r.x, r.y, (r.z || 0) + 1.5);
+      ctx.fillStyle = "#d8c08a";
+      ctx.strokeStyle = "#6b5a2f";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(p.px - 4, p.py - 6, 8, 10, 2);
+      ctx.fill(); ctx.stroke();
+      // rolled-scroll lines
+      ctx.strokeStyle = "#6b5a2f";
+      ctx.beginPath();
+      ctx.moveTo(p.px - 2.5, p.py - 3.5); ctx.lineTo(p.px + 2.5, p.py - 3.5);
+      ctx.moveTo(p.px - 2.5, p.py - 1); ctx.lineTo(p.px + 2.5, p.py - 1);
+      ctx.stroke();
+      // ground pin
+      const g = proj(r.x, r.y, r.z || 0);
+      ctx.strokeStyle = "rgba(107,90,47,0.6)";
+      ctx.beginPath(); ctx.moveTo(p.px, p.py - 4); ctx.lineTo(g.px, g.py); ctx.stroke();
+    });
+
     // 2. ground grid overlay (iso mode)
     if (iso()) {
       ctx.strokeStyle = "rgba(0,0,0,0.08)";
@@ -936,6 +982,45 @@
   }
 
   // --------------------------------------------------------------- tooltip
+  // unified hover tooltip: single floating DOM element for every entity
+  // type (agents / fauna / world-objects / structures / research markers).
+  // Spectator view shows ONLY the public projection (visible equipment +
+  // visible carried counts + high-level vital summary) — raw private
+  // inventory never reaches this client unless the user owns the agent.
+  const DEBUG_MODE = new URLSearchParams(location.search).get("debug") === "1";
+  let tooltipResearchId = null;   // set while hovering a research marker
+  let tooltipAgentId = null;      // set while hovering an agent
+
+  function clampTip(x, y, rect) {
+    const pad = 8, tw = 320, th = 240;
+    if (x + tw > (rect.width || window.innerWidth)) x = (rect.width || window.innerWidth) - tw - pad;
+    if (y + th > (rect.height || window.innerHeight)) y = (rect.height || window.innerHeight) - th - pad;
+    return [Math.max(pad, x), Math.max(pad, y)];
+  }
+
+  // high-level human-readable vital summary (spectator-friendly)
+  function vitalWords(v) {
+    if (!v) return "no vitals";
+    const words = [];
+    if (v.body_temp_index <= 15) words.push("freezing");
+    else if (v.body_temp_index <= 35) words.push("cold");
+    if (v.hunger >= 85) words.push("starving");
+    else if (v.hunger >= 70) words.push("hungry");
+    if (v.thirst >= 85) words.push("parched");
+    else if (v.thirst >= 70) words.push("thirsty");
+    if (v.sleep_debt >= 70) words.push("exhausted");
+    else if (v.sleep_debt >= 45) words.push("tired");
+    if ((v.cumulative_injury || 0) >= 30) words.push("injured");
+    if ((v.infections || []).length > 0) words.push("sick");
+    return words.length ? words.join(", ") : "seems okay";
+  }
+
+  function carriedText(carried) {
+    const entries = Object.entries(carried || {});
+    if (!entries.length) return "nothing visible";
+    return entries.map(([k, c]) => `${k}${c > 1 ? ` ×${c}` : ""}`).join(", ");
+  }
+
   canvas.addEventListener("mousemove", (ev) => {
     const s = scale();
     const rect = canvas.getBoundingClientRect();
@@ -953,10 +1038,16 @@
       wy = camY + (my - oy) / s;
     }
     let hit = null;
-    agents.forEach((a, id) => {
-      const d = Math.hypot(a.x - wx, a.y - wy);
-      if (d <= 7 / s && (!hit || d < hit.d)) hit = { id, a, d };
+    researchRecords.forEach((r, uid) => {
+      const d = Math.hypot(r.x - wx, r.y - wy);
+      if (d <= 5 / s && (!hit || d < hit.d)) hit = { id: uid, r, d };
     });
+    if (!hit) {
+      agents.forEach((a, id) => {
+        const d = Math.hypot(a.x - wx, a.y - wy);
+        if (d <= 7 / s && (!hit || d < hit.d)) hit = { id, a, d };
+      });
+    }
     if (!hit) {
       structures.forEach((st, uid) => {
         const d = Math.hypot(st.x - wx, st.y - wy);
@@ -975,17 +1066,21 @@
         if (d <= 5 / s && (!hit || d < hit.d)) hit = { id: fid, f, d };
       });
     }
+    tooltipResearchId = hit && hit.r ? hit.id : null;
+    tooltipAgentId = hit && hit.a ? hit.id : null;
     if (hit) {
       let html;
-      if (hit.f) {
+      if (hit.r) {
+        html = `<b>📜 ${esc(hit.r.title)}</b><br>` +
+               `<span style="font-size:10px">Research record · completed ` +
+               `tick ${esc(hit.r.tick_completed)}` +
+               (hit.r.researcher ? ` · author ${esc(hit.r.researcher)}` : "") +
+               `</span><br>${esc(hit.r.summary)}` +
+               `<br><span style="font-size:10px;color:#c8b06a">click for details</span>`;
+      } else if (hit.f) {
         html = `<b>${esc(hit.f.species)}</b> (wildlife)<br>` +
                `state: ${esc(hit.f.state)}` +
                (hit.f.count > 1 ? `<br>${hit.f.count} in this region` : "");
-        const bySpecies = {};
-        fauna.forEach((f) => { bySpecies[f.species] = (bySpecies[f.species] || 0) + 1; });
-        const summary = Object.entries(bySpecies)
-          .map(([sp, c]) => `${sp}×${c}`).join(", ");
-        if (summary) html += `<br><span style="font-size:10px">local fauna: ${esc(summary)}</span>`;
       } else if (hit.n) {
         html = `<b>${esc(hit.n.label || hit.n.kind)}</b><br>` +
                `${esc(hit.n.category)} — ${esc(hit.n.kind)}` +
@@ -1002,33 +1097,25 @@
       } else if (hit.a) {
         const equip = Object.entries(hit.a.equipment)
           .map(([slot, kind]) => `${slot}: ${kind}`).join(", ") || "(none)";
-        html = `<b>${esc(hit.id)}</b><br>` +
-               `pos ${hit.a.x.toFixed(1)}, ${hit.a.y.toFixed(1)}, ${hit.a.z.toFixed(1)} m<br>` +
-               `equipment: ${esc(equip)}<br>` +
-               `intent: ${esc(hit.a.intent || "none")}`;
-        const v = hit.a.vitals;
-        if (v) {
-          html += `<br><span style="font-size:10px">` +
-            `hunger ${v.hunger} · thirst ${v.thirst}<br>` +
-            `sleep ${v.sleep_debt} · temp ${v.body_temp_index}<br>` +
-            `nutrients ${v.nutrient_balance} · immune ${v.immune_resilience}<br>` +
-            `injury ${v.cumulative_injury}` +
-            (hit.a.alive ? "" : " · ☠ DEAD") + `</span>`;
-          if ((v.infections || []).length > 0) {
-            html += `<br><span style="color:#3f8f3f">sick: ` +
-              esc((v.infections || []).join(", ")) + `</span>`;
-          }
-          const rec = Object.entries(v.recovered || {})
-            .map(([p, im]) => `${p} ${Math.round(im * 100)}%`).join(", ");
-          if (rec) {
-            html += `<br><span style="font-size:10px">immunity: ${esc(rec)}</span>`;
-          }
+        html = `<b>${esc(hit.id)}</b>` +
+               (DEBUG_MODE
+                 ? `<span style="font-size:10px;color:#8fa"> · (${hit.a.x.toFixed(1)}, ${hit.a.y.toFixed(1)})</span>` : "") +
+               `<br><span style="font-size:10px">status: ${esc(vitalWords(hit.a.vitals))}</span><br>` +
+               `carried: ${esc(carriedText(hit.a.carried))}<br>` +
+               `equipped: ${esc(equip)}` +
+               (hit.a.intent ? `<br><span style="font-size:10px">intent: ${esc(hit.a.intent)}</span>` : "") +
+               (hit.a.alive ? "" : "<br>☠ DEAD");
+        // owner-only: private inventory button (backend 403s non-owners)
+        if (localStorage.getItem("og_session_token") && hit.a.alive) {
+          html += `<br><a href="#" id="tip-owner-inv" style="color:#7ecba1;font-size:11px">view my private inventory</a>`;
         }
       }
       tooltip.innerHTML = html;
       tooltip.classList.remove("hidden");
-      tooltip.style.left = `${ev.clientX - rect.left + 12}px`;
-      tooltip.style.top = `${ev.clientY - rect.top + 12}px`;
+      const [tx, ty] = clampTip(ev.clientX - rect.left + 12,
+                                ev.clientY - rect.top + 12, rect);
+      tooltip.style.left = `${tx}px`;
+      tooltip.style.top = `${ty}px`;
     } else {
       // no entity under the cursor → show the terrain surface material
       const cell = surfaceAtWorld(wx, wy);
@@ -1040,12 +1127,61 @@
           `drainage ${p.drainage} · viscosity ${p.viscosity} · ` +
           `sink ${p.sink_risk}`;
         tooltip.classList.remove("hidden");
-        tooltip.style.left = `${ev.clientX - rect.left + 12}px`;
-        tooltip.style.top = `${ev.clientY - rect.top + 12}px`;
+        const [tx, ty] = clampTip(ev.clientX - rect.left + 12,
+                                  ev.clientY - rect.top + 12, rect);
+        tooltip.style.left = `${tx}px`;
+        tooltip.style.top = `${ty}px`;
       } else {
         tooltip.classList.add("hidden");
       }
     }
+  });
+
+  // click on a research marker → full-summary modal; owner button → private
+  // inventory modal (server-side auth enforced; spectators get 403)
+  canvas.addEventListener("click", async (ev) => {
+    if (tooltipResearchId) {
+      const r = researchRecords.get(tooltipResearchId);
+      if (r) {
+        openModal(`📜 ${r.title}`,
+          `<p><b>Completed:</b> tick ${r.tick_completed}</p>` +
+          `<p><b>Author:</b> ${esc(r.researcher || "unknown")}</p>` +
+          `<p><b>Position:</b> (${r.x.toFixed(1)}, ${r.y.toFixed(1)}, ${r.z.toFixed(1)})</p>` +
+          `<p>${esc(r.summary)}</p>` +
+          (DEBUG_MODE ? `<p class="muted">uid: ${esc(tooltipResearchId)}</p>` : ""));
+      }
+      return;
+    }
+    if (ev.target && ev.target.id === "tip-owner-inv" && tooltipAgentId) {
+      ev.preventDefault();
+      try {
+        const res = await fetch(`/api/agent/${encodeURIComponent(tooltipAgentId)}/inventory`, {
+          headers: { "X-Session-Token": localStorage.getItem("og_session_token") || "" },
+        });
+        const data = await res.json();
+        if (!res.ok) { openModal("Private inventory", `<p class="muted">${esc(data.detail || "forbidden")}</p>`); return; }
+        const items = (data.inventory || []).map((i) =>
+          `• ${esc(i.display_name || i.kind)} <span class="muted">(${i.weight.toFixed(1)} kg)</span>`).join("<br>") ||
+          "<p class='muted'>empty</p>";
+        openModal(`Private inventory — ${esc(data.agent_id)}`, items);
+      } catch (e) {
+        openModal("Private inventory", `<p class="muted">request failed: ${esc(e.message)}</p>`);
+      }
+      return;
+    }
+  });
+
+  // minimal modal helper
+  function openModal(title, bodyHtml) {
+    const modal = document.getElementById("entity-modal");
+    if (!modal) return;
+    modal.querySelector(".em-title").textContent = title;
+    modal.querySelector(".em-body").innerHTML = bodyHtml;
+    modal.classList.remove("hidden");
+  }
+  const emClose = document.getElementById("entity-modal-close");
+  if (emClose) emClose.addEventListener("click", () => {
+    document.getElementById("entity-modal").classList.add("hidden");
   });
 
   // surface material under world coords (from received chunk metadata)
@@ -1053,8 +1189,11 @@
     const cx = Math.floor(wx / 64), cy = Math.floor(wy / 64);
     const ch = terrainChunks.get(`${cx}_${cy}`);
     if (!ch || !ch.surfaces) return null;
-    const i = Math.min(7, Math.max(0, Math.floor((wx - cx * 64) / 8)));
-    const j = Math.min(7, Math.max(0, Math.floor((wy - cy * 64) / 8)));
+    const step = 64 / (ch.surfaces.length - 1);   // full-chunk sampling span
+    const i = Math.min(ch.surfaces.length - 1,
+                       Math.max(0, Math.floor((wx - cx * 64) / step)));
+    const j = Math.min(ch.surfaces[0].length - 1,
+                       Math.max(0, Math.floor((wy - cy * 64) / step)));
     return (ch.surfaces[i] && ch.surfaces[i][j]) || null;
   }
 

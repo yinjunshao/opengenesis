@@ -91,6 +91,7 @@ class SimulationWorker:
         self._last_observations_lines = 0
         self._last_terrain: set = set()
         self._last_native: dict = {}
+        self._last_research: set = set()
         self._viewport: dict | None = None   # latest browser viewport (meters)
         self._error: Optional[str] = None
 
@@ -627,26 +628,19 @@ class SimulationWorker:
 
             budget = (PromptBudgetConfig(max_context_budget=config["max_context_budget"])
                       if config.get("max_context_budget") else PromptBudgetConfig())
+            # ── PRIMORDIAL BOOT: no characters. The always-on world starts
+            # in the pre-agent era (terrain, climate, fauna, seasonal cycles)
+            # and stays that way until humans spawn their own agents in.
             pool = []
-            for i in range(3):
-                brain_cfg = None
-                if brain_mode == "remote_api":
-                    brain_cfg = BrainSocketConfig(
-                        brain_type="remote_api", endpoint_url=endpoint,
-                        api_key_encrypted=_obscure(api_key),
-                        model_identifier=model,
-                        generation_params={"temperature": 0.7, "max_tokens": 256},
-                        remote_request_timeout_seconds=timeout,
-                    )
-                life = create_agent(
-                    agent_id=f"smoke_{i:03d}", world=world, brain_cfg=brain_cfg,
-                    seed_hex=AGENT_SEEDS[i % len(AGENT_SEEDS)],
-                    start_age_ticks=4 * TICKS_PER_DAY + 1,
-                    memory_config=MemoryConfig(),
-                    prompt_budget=budget,
+            brain_cfg = None
+            if brain_mode == "remote_api":
+                brain_cfg = BrainSocketConfig(
+                    brain_type="remote_api", endpoint_url=endpoint,
+                    api_key_encrypted=_obscure(api_key),
+                    model_identifier=model,
+                    generation_params={"temperature": 0.7, "max_tokens": 256},
+                    remote_request_timeout_seconds=timeout,
                 )
-                life.memory.load()
-                pool.append(life)
             self._pool = pool
         # avatar subsystem state (per-run): default brain for fallback,
         # live avatar registry on the world, and the worker's avatar set
@@ -672,7 +666,11 @@ class SimulationWorker:
                 orch_brain_cfg = BrainSocketConfig(brain_type="mock")
             orch = WorldOrchestrator(brain_cfg=orch_brain_cfg)
 
-        self._ctx = pool[0]._context  # shared per-world context (agents_public etc.)
+        if pool:
+            self._ctx = pool[0]._context  # shared per-world context
+        else:
+            from simulation.context import get_context
+            self._ctx = get_context(world)   # primordial boot: no agents yet
         self._last_public = {}
         self._last_objects = {}
         self._last_structures = {}
@@ -688,7 +686,7 @@ class SimulationWorker:
 
         # ── suppress legacy static circular landmarks on this new instance ──
         # (old-map artefacts; schema preserved for backward compatibility)
-        ctx = pool[0]._context
+        ctx = self._ctx
         ctx.world_map.landmarks = [
             lm for lm in ctx.world_map.landmarks
             if lm.name not in LEGACY_LANDMARK_NAMES]
@@ -778,6 +776,48 @@ class SimulationWorker:
                           trades=self._trade_summary(),
                           avatars=self._avatar_summary()).model_dump()
         self._broadcast(msg)
+        # spatial research records (chunk-bound): pushed as a separate
+        # lightweight message only when NEW records appeared since the last
+        # broadcast; frontend markers obey chunk culling like fauna/objects
+        research = self._collect_research(self._wanted_chunk_keys(),
+                                          new_only=True)
+        if research:
+            self._broadcast({"type": "research", "records": research})
+
+    def _collect_research(self, chunk_keys: set,
+                          new_only: bool = False) -> list[dict]:
+        """Compact summaries of ResearchRecords bound to the given chunks.
+
+        Spatial: a record belongs to a chunk by its XYZ position — spectators
+        only receive records for subscribed chunks. Fields are deliberately
+        compact (title, short summary, author, tick, position); full record
+        data stays backend-side.
+        """
+        import math
+        ctx = self._ctx
+        if ctx is None or getattr(ctx, "research", None) is None:
+            return []
+        out: list[dict] = []
+        for uid, rec in ctx.research.records.items():
+            if new_only and uid in self._last_research:
+                continue
+            p = rec.position or {}
+            cx = math.floor(float(p.get("x", 0.0)) / 64.0)
+            cy = math.floor(float(p.get("y", 0.0)) / 64.0)
+            if (cx, cy) not in chunk_keys:
+                continue
+            out.append({
+                "uid": uid,
+                "title": rec.title,
+                "short_summary": (rec.summary or "")[:120],
+                "researcher_agent_id": rec.credit_agent or "",
+                "tick_completed": int(rec.tick),
+                "x": float(p.get("x", 0.0)),
+                "y": float(p.get("y", 0.0)),
+                "z": float(p.get("z", 0.0)),
+            })
+            self._last_research.add(uid)
+        return out
 
     def _collect_terrain_chunks(self, new_only: bool = False,
                                 radius_chunks: int = 3) -> list[dict]:
@@ -912,7 +952,8 @@ class SimulationWorker:
                 return []
             return [{"type": "terrain", "chunks": chunks,
                      "native_entities": native,
-                     "fauna": self._collect_fauna(wanted)}]
+                     "fauna": self._collect_fauna(wanted),
+                     "research_records": self._collect_research(wanted)}]
         except Exception:  # noqa: BLE001 — viewport handling never crashes
             return []
 
@@ -945,6 +986,19 @@ class SimulationWorker:
             return out
         except Exception:  # noqa: BLE001
             return []
+
+    def _public_carried(self, ag) -> dict[str, int]:
+        """Public projection of what the agent visibly carries: item KIND →
+        count. Raw item internals (weight/decay/props) stay private — this
+        is the spectator-visible carried view only."""
+        try:
+            counts: dict[str, int] = {}
+            for item in getattr(ag.runtime, "inventory", []) or []:
+                kind = getattr(item, "kind", "?")
+                counts[kind] = counts.get(kind, 0) + 1
+            return counts
+        except Exception:  # noqa: BLE001
+            return {}
 
     def _agent_vitals(self, ag) -> Optional[dict]:
         """Research-visible vital-stat summary (0-100 homeostat bars)."""
@@ -980,10 +1034,12 @@ class SimulationWorker:
             equip = tuple(sorted(
                 (s, i.kind if i else "") for s, i in pub.visible_equipment.items()
                 if i is not None))
+            carried = tuple(sorted(
+                (k, c) for k, c in self._public_carried(ag).items()))
             intent = getattr(ag.runtime, "movement_intent", None)
             alive = bool(getattr(ag.runtime, "alive", True))
             vitals = self._agent_vitals(ag)
-            key = (pos, equip, intent, alive, vitals)
+            key = (pos, equip, carried, intent, alive, vitals)
             if self._last_public.get(ag.agent_id) == key:
                 continue  # unchanged — incremental delta only
             agents.append(AgentDelta(
@@ -991,6 +1047,7 @@ class SimulationWorker:
                 position=dict(pub.position),
                 visible_equipment={s: i.kind for s, i in pub.visible_equipment.items()
                                    if i is not None},
+                visible_carried=self._public_carried(ag),
                 movement_intent=intent,
                 vitals=vitals,
                 alive=alive,

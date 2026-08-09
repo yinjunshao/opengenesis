@@ -31,6 +31,31 @@ try:  # optional .env support (ADMIN_SECRET=...); no hard dependency
 except ImportError:  # pragma: no cover — env vars work without dotenv
     pass
 
+
+def _load_env_file() -> None:
+    """Minimal stdlib .env loader (no dependency): KEY=VALUE lines at the
+    repo root (.env is gitignored). Never overrides real environment
+    variables — real env vars win."""
+    try:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        path = os.path.join(root, ".env")
+        if not os.path.isfile(path):
+            return
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, val = line.partition("=")
+                key = key.strip()
+                if key and key not in os.environ:
+                    os.environ[key] = val.strip().strip('"').strip("'")
+    except Exception:  # noqa: BLE001 — env loading must never crash the app
+        pass
+
+
+_load_env_file()
+
 from fastapi import APIRouter, HTTPException, Request  # noqa: E402
 
 from api.simulation_worker import _WORKER  # noqa: E402

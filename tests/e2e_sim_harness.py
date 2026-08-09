@@ -182,7 +182,26 @@ def main() -> int:
         check("a) admin world/list with secret lists the world",
               isinstance(wl.get("worlds"), list)
               and len(wl["worlds"]) == 1
-              and wl["worlds"][0]["agent_count"] >= 3, str(wl)[:160])
+              and wl["worlds"][0]["tick"] >= 0, str(wl)[:160])
+        check("a) primordial boot: NO native characters spawned",
+              wl["worlds"][0]["agent_count"] == 0,
+              f"agent_count={wl['worlds'][0]['agent_count']}")
+        # spawn a human avatar (mock brain) so the delta stream has an agent
+        av = http_json(f"http://127.0.0.1:{port}/api/avatar/spawn",
+                       method="POST", body={})
+        check("a) avatar spawns into the empty primordial world",
+              av.get("ok") is True and av.get("avatar_agent_id"), str(av))
+        deadline = time.time() + 10
+        wl = {"worlds": [{"agent_count": 0}]}
+        while time.time() < deadline:
+            wl = http_json(f"http://127.0.0.1:{port}/api/admin/world/list",
+                           headers={"X-Admin-Secret": "dev-admin-secret"})
+            if wl["worlds"][0]["agent_count"] >= 1:
+                break
+            time.sleep(0.3)
+        check("a) avatar visible to the admin world list",
+              wl["worlds"][0]["agent_count"] >= 1,
+              f"agent_count={wl['worlds'][0]['agent_count']}")
         st1 = http_json(f"http://127.0.0.1:{port}/api/status")
         check("a) status running after start", st1.get("status") == "running",
               str(st1.get("status")))
