@@ -215,7 +215,7 @@ class StartRequest(BaseModel):
     """
 
     model: Optional[str] = None
-    ticks_limit: int = Field(default=1440, ge=1, le=1000000)
+    ticks_limit: int = Field(default=1440, ge=1, le=2_000_000)
     use_llm_orchestrator: bool = False
     dump_llm_transcripts: bool = False
     tick_delay_ms: Optional[int] = Field(default=None, ge=0, le=60000)
@@ -228,6 +228,15 @@ class StartRequest(BaseModel):
     # per-world-instance seed: parallel runs with different seeds are fully
     # isolated (independent terrain heightmaps)
     world_seed: Optional[int] = Field(default=None, ge=0, le=2**31 - 1)
+    # ── world-config tuning (map creation): biome preset + abundance /
+    # sea-level / amplitude knobs. All deterministic: the same (seed,
+    # config) always yields the same world; spawn rolls stay seed-driven.
+    biome: Optional[str] = Field(
+        default=None, pattern="^(temperate|lush|arid|boreal|barren)$")
+    resource_abundance: Optional[float] = Field(default=None, ge=0.2, le=3.0)
+    fauna_abundance: Optional[float] = Field(default=None, ge=0.0, le=3.0)
+    sea_level: Optional[float] = Field(default=None, ge=0.0, le=4.0)
+    amplitude: Optional[float] = Field(default=None, ge=0.4, le=2.5)
 
 
 class StartResponse(BaseModel):

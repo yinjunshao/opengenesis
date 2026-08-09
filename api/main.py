@@ -177,6 +177,11 @@ def _start_config(req: StartRequest) -> dict:
         "agent_max_chat_tokens": req.agent_max_chat_tokens,
         "orc_max_context_tokens": req.orc_max_context_tokens,
         "world_seed": req.world_seed,
+        "biome": req.biome,
+        "resource_abundance": req.resource_abundance,
+        "fauna_abundance": req.fauna_abundance,
+        "sea_level": req.sea_level,
+        "amplitude": req.amplitude,
     }
 
 

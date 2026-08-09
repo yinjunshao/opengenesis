@@ -130,8 +130,35 @@ class TerrainChunkSystem:
         # world_seed (e.g. {"amplitude": 30.0, "sea_level": 2.0, "cell": 128.0})
         # — the scientist UI does NOT exist yet; these fields are schema-only.
         self.terrain_overrides: dict = {}
+        # ── world-config tuning (admin world creation): biome preset +
+        # abundance/sea-level/amplitude knobs. PURE function of the config —
+        # all spawn rolls still come from _hash2(seed, coords), so the same
+        # (seed, config) always yields the same world. Empty = temperate
+        # defaults (legacy behaviour, determinism-compatible).
+        self.world_config: dict = {}
         # ── RESERVED for future vision-occlusion extension (unused) ──
         self.occlusion_reserved: dict = {}
+
+    _BIOME_PRESETS = {
+        "temperate": {"veg": 1.0, "dep": 1.0, "fauna": 1.0},
+        "lush":      {"veg": 1.9, "dep": 1.2, "fauna": 1.4},
+        "arid":      {"veg": 0.35, "dep": 1.6, "fauna": 0.6},
+        "boreal":    {"veg": 0.8, "dep": 1.1, "fauna": 0.9},
+        "barren":    {"veg": 0.12, "dep": 0.5, "fauna": 0.25},
+    }
+
+    def _cfg(self) -> dict:
+        """Derived terrain/spawn tuning from world_config (deterministic)."""
+        wc = self.world_config or {}
+        preset = self._BIOME_PRESETS.get(
+            str(wc.get("biome") or "temperate"), self._BIOME_PRESETS["temperate"])
+        return {
+            "preset": preset,
+            "res_mult": float(wc.get("resource_abundance", 1.0) or 1.0),
+            "fauna_mult": float(wc.get("fauna_abundance", 1.0) or 1.0),
+            "sea_level": float(wc.get("sea_level", 2.0) or 2.0),
+            "amplitude": float(wc.get("amplitude", 1.0) or 1.0),
+        }
 
     # ------------------------------------------------------------------ height
     def ground_z(self, x: float, y: float) -> float:
@@ -195,17 +222,28 @@ class TerrainChunkSystem:
                 continent = _value_noise(self.seed ^ 0x51AB, x, y, 128.0)
                 detail = _value_noise(self.seed ^ 0x9E37, x, y, 32.0)
                 ridge = _value_noise(self.seed ^ 0x1D2F, x, y, 64.0)
+                amp = self._cfg()["amplitude"]
                 h = (continent * 26.0 + detail * 10.0
-                     + (ridge - 0.5) * 6.0)
+                     + (ridge - 0.5) * 6.0) * amp
                 row.append(round(max(0.0, h), 3))
             grid.append(row)
         if self.cache_dir:
             self._save_chunk(cx, cy, grid)
         return grid
 
+    def _cfg_sig(self) -> str:
+        """Config signature for cache keys: (seed, config) → same world,
+        different config → different cache file (no cross-config poisoning)."""
+        import hashlib
+        import json as _json
+        wc = self.world_config or {}
+        return hashlib.sha256(
+            _json.dumps(wc, sort_keys=True).encode()).hexdigest()[:8]
+
     # ------------------------------------------------------------------ disk
     def _chunk_path(self, cx: int, cy: int) -> str:
-        return os.path.join(self.cache_dir, f"chunk_{cx}_{cy}.json")
+        return os.path.join(self.cache_dir,
+                            f"chunk_{cx}_{cy}_{self._cfg_sig()}.json")
 
     def _save_chunk(self, cx: int, cy: int, grid: list) -> None:
         try:
@@ -237,43 +275,48 @@ class TerrainChunkSystem:
         (water cells host none of these).
         """
         ox, oy = cx * CHUNK_SIZE, cy * CHUNK_SIZE
+        cfg = self._cfg()
+        v = min(1.7, cfg["preset"]["veg"] * cfg["res_mult"])
+        d = min(1.7, cfg["preset"]["dep"] * cfg["res_mult"])
+        sea = cfg["sea_level"]
         contents = ChunkBiomeContents()
         for i in range(SAMPLES):
             for j in range(SAMPLES):
                 z = float(grid[i][j])
                 roll = _hash2(self.seed ^ 0xB10E, cx * 31 + i, cy * 31 + j)
-                if z < 2.0:
+                if z < sea:
                     continue  # water — no native spawns
                 if z < 8.0:
                     # lowland: vegetation-heavy
-                    if roll < 0.45:
+                    if roll < 0.45 * v:
                         contents.vegetation.append(self._veg(ox, oy, cx, cy, i, j,
                                                              z, "grove", "birch"))
-                    elif roll < 0.55:
+                    elif roll < 0.45 * v + 0.10 * d:
                         contents.deposits.append(self._dep(ox, oy, cx, cy, i, j,
                                                            z, "clay_bed"))
                 elif z < 20.0:
                     # midland: scrub + mineral outcrops
-                    if roll < 0.3:
+                    if roll < 0.30 * v:
                         contents.vegetation.append(self._veg(ox, oy, cx, cy, i, j,
                                                              z, "scrub", "thornbush"))
-                    elif roll < 0.42:
+                    elif roll < 0.30 * v + 0.12 * d:
                         contents.deposits.append(self._dep(ox, oy, cx, cy, i, j,
                                                            z, "flint_outcrop"))
-                    elif roll < 0.52:
+                    elif roll < 0.30 * v + 0.22 * d:
                         contents.deposits.append(self._dep(ox, oy, cx, cy, i, j,
                                                            z, "iron_ore"))
                 else:
                     # highland: sparse, mineral-rich
-                    if roll < 0.12:
+                    if roll < 0.12 * v:
                         contents.vegetation.append(self._veg(ox, oy, cx, cy, i, j,
                                                              z, "fern_bed", "fern"))
-                    elif roll < 0.3:
+                    elif roll < 0.12 * v + 0.18 * d:
                         contents.deposits.append(self._dep(ox, oy, cx, cy, i, j,
                                                            z, "iron_ore"))
         # wildlife herds: 0-2 per chunk, deterministic
         herd_roll = _hash2(self.seed ^ 0x11DE, cx, cy)
-        if herd_roll < 0.55:
+        fauna_th = min(0.98, 0.55 * cfg["preset"]["fauna"] * cfg["fauna_mult"])
+        if herd_roll < fauna_th:
             n_herds = 1 if herd_roll < 0.4 else 2
             for k in range(n_herds):
                 i = int(_hash2(self.seed ^ 0x22EF, cx * 7 + k, cy) * 8) % 8

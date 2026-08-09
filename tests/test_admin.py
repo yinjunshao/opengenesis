@@ -269,6 +269,82 @@ check("delete_user removes account", st.delete_user(1) is True)
 check("user gone after delete", st.get_user(1) is None
       and st.list_users() == [])
 
+# ── A10: world-config schema (the 422 fix) ──
+print("A10. world-config schema validation")
+from api.schemas import StartRequest  # noqa: E402
+from pydantic import ValidationError  # noqa: E402
+try:
+    StartRequest(ticks_limit=2_000_000)
+    check("ticks_limit 2,000,000 accepted (admin default — was 422)",
+          True)
+except ValidationError:
+    check("ticks_limit 2,000,000 accepted (admin default — was 422)", False)
+try:
+    StartRequest(ticks_limit=2_000_001)
+    check("ticks_limit above cap rejected", False)
+except ValidationError:
+    check("ticks_limit above cap rejected", True)
+try:
+    StartRequest(biome="lush", resource_abundance=2.5,
+                 fauna_abundance=1.4, sea_level=3.0, amplitude=1.8)
+    check("full world-config payload validates", True)
+except ValidationError as e:
+    check("full world-config payload validates", False, str(e)[:80])
+try:
+    StartRequest(biome="volcano")
+    check("unknown biome rejected", False)
+except ValidationError:
+    check("unknown biome rejected", True)
+
+# ── A11: world-config wiring + determinism (real start path) ──
+print("A11. world-config wiring + determinism")
+from api.simulation_worker import SimulationWorker  # noqa: E402
+import time  # noqa: E402
+
+
+def _boot_worker(cfg):
+    wk = SimulationWorker()
+    ok, msg = wk.start_simulation(cfg)
+    assert ok, msg
+    dl = 0
+    while (wk._world is None or wk._ctx is None
+           or not wk._ctx.terrain.world_config) and dl < 600:
+        time.sleep(0.05)
+        dl += 1
+    return wk
+
+
+w1 = _boot_worker({"ticks_limit": 500, "world_seed": 99, "biome": "lush",
+                   "resource_abundance": 2.0, "fauna_abundance": 1.5,
+                   "sea_level": 2.5, "amplitude": 1.4})
+check("start honours world_seed",
+      int(getattr(w1._world, "seed", 0)) == 99)
+check("start applies world_config to the terrain",
+      w1._ctx is not None
+      and w1._ctx.terrain.world_config.get("biome") == "lush"
+      and w1._ctx.terrain.world_config.get("resource_abundance") == 2.0)
+wl = w1.world_list()
+check("world_list reports the active config",
+      len(wl) == 1 and wl[0]["seed"] == 99
+      and wl[0]["config"].get("biome") == "lush"
+      and wl[0]["config"].get("amplitude") == 1.4, str(wl)[:140])
+z_lush = w1._ctx.terrain.ground_z(12.5, 7.25)
+w1.stop_simulation()
+w2 = _boot_worker({"ticks_limit": 500, "world_seed": 99, "biome": "lush",
+                   "resource_abundance": 2.0, "fauna_abundance": 1.5,
+                   "sea_level": 2.5, "amplitude": 1.4})
+check("same (seed, config) → identical terrain (deterministic)",
+      w2._ctx.terrain.ground_z(12.5, 7.25) == z_lush,
+      f"{z_lush} vs {w2._ctx.terrain.ground_z(12.5, 7.25)}")
+w2.stop_simulation()
+w3 = _boot_worker({"ticks_limit": 500, "world_seed": 99, "biome": "lush",
+                   "resource_abundance": 2.0, "fauna_abundance": 1.5,
+                   "sea_level": 2.5, "amplitude": 2.2})
+check("different amplitude → different relief (tuning works)",
+      w3._ctx.terrain.ground_z(12.5, 7.25) != z_lush,
+      f"{z_lush} vs {w3._ctx.terrain.ground_z(12.5, 7.25)}")
+w3.stop_simulation()
+
 print(f"\n=== {len(PASS)} passed, {len(FAIL)} failed ===")
 if FAIL:
     print("FAILED:", FAIL)

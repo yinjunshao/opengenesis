@@ -246,12 +246,17 @@ class SimulationWorker:
         world = self._world_ref() if hasattr(self, "_world_ref") else self._world
         if world is None or not self.is_running():
             return []
+        wc = {}
+        terrain = getattr(self._ctx, "terrain", None) if self._ctx else None
+        if terrain is not None:
+            wc = dict(getattr(terrain, "world_config", {}) or {})
         return [{
             "world_id": self.world_id(),
             "seed": int(getattr(world, "seed", 0)),
             "tick": int(getattr(world, "tick", 0)),
             "agent_count": len(self._pool),
             "status": self.status,
+            "config": wc,
             "created_at": float(getattr(world, "_created_at",
                                         getattr(world, "created_at", 0.0))
                                 or 0.0),
@@ -672,6 +677,26 @@ class SimulationWorker:
         else:
             from simulation.context import get_context
             self._ctx = get_context(world)   # primordial boot: no agents yet
+
+        # ── world-config tuning (admin world creation): biome preset,
+        # resource/fauna abundance, sea level, height amplitude. Applied to
+        # the terrain BEFORE any chunk is generated — spawn rolls stay
+        # _hash2(seed, coords)-driven, so (seed, config) is fully
+        # deterministic and re-runnable.
+        terrain = getattr(self._ctx, "terrain", None)
+        if terrain is not None:
+            terrain.world_config = {
+                "biome": config.get("biome") or "temperate",
+                "resource_abundance": float(config.get("resource_abundance")
+                                            or 1.0),
+                "fauna_abundance": float(config.get("fauna_abundance") or 1.0),
+                "sea_level": float(config.get("sea_level") or 2.0),
+                "amplitude": float(config.get("amplitude") or 1.0),
+            }
+            wm = getattr(self._ctx, "world_map", None)
+            if wm is not None and getattr(wm, "terrain", None) is not None \
+                    and wm.terrain is not terrain:
+                wm.terrain.world_config = terrain.world_config
         self._last_public = {}
         self._last_objects = {}
         self._last_structures = {}

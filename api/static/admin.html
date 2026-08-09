@@ -66,14 +66,57 @@
 
     <div id="panels" class="hidden">
       <div class="card">
-        <h2>Simulation control</h2>
+        <h2>Simulation control — world creation</h2>
         <div class="row">
-          <button class="btn" id="start-btn">Start</button>
+          <button class="btn" id="start-btn">Start new world</button>
           <button class="btn danger" id="stop-btn">Stop</button>
-          <button class="btn danger" id="reset-btn">Reset (primordial)</button>
+          <button class="btn danger" id="reset-btn">Reset (apply config)</button>
+        </div>
+        <div class="grid2">
+          <div>
+            <label>World seed (deterministic terrain)</label>
+            <input id="cfg-seed" type="number" value="7" min="0"
+                   max="2147483647" />
+          </div>
+          <div>
+            <label>Biome preset</label>
+            <select id="cfg-biome">
+              <option value="temperate" selected>Temperate (default)</option>
+              <option value="lush">Lush — dense vegetation, rich fauna</option>
+              <option value="arid">Arid — scrub, mineral-rich</option>
+              <option value="boreal">Boreal — sparse, hardy growth</option>
+              <option value="barren">Barren — near-empty wastes</option>
+            </select>
+          </div>
+          <div>
+            <label>Resource abundance
+              <span class="muted" id="cfg-res-val">1.0×</span></label>
+            <input id="cfg-res" type="range" min="0.2" max="3.0" step="0.1"
+                   value="1.0" />
+          </div>
+          <div>
+            <label>Fauna abundance
+              <span class="muted" id="cfg-fauna-val">1.0×</span></label>
+            <input id="cfg-fauna" type="range" min="0" max="3.0" step="0.1"
+                   value="1.0" />
+          </div>
+          <div>
+            <label>Sea level <span class="muted" id="cfg-sea-val">2.0 m</span>
+              <small>higher = more lakes / water coverage</small></label>
+            <input id="cfg-sea" type="range" min="0" max="4.0" step="0.1"
+                   value="2.0" />
+          </div>
+          <div>
+            <label>Height amplitude
+              <span class="muted" id="cfg-amp-val">1.0×</span>
+              <small>relief: flat plains → rugged mountains</small></label>
+            <input id="cfg-amp" type="range" min="0.4" max="2.5" step="0.1"
+                   value="1.0" />
+          </div>
         </div>
         <label>Ticks limit (start / reset)</label>
-        <input id="ticks-limit" type="number" value="2000000" />
+        <input id="ticks-limit" type="number" value="2000000" min="1"
+               max="2000000" />
       </div>
 
       <div class="card">
@@ -86,8 +129,8 @@
         </div>
         <table>
           <thead><tr><th>world_id</th><th>seed</th><th>tick</th>
-            <th>agents</th><th>status</th><th></th></tr></thead>
-          <tbody id="world-rows"><tr><td colspan="6" class="muted">—</td></tr></tbody>
+            <th>agents</th><th>status</th><th>config</th><th></th></tr></thead>
+          <tbody id="world-rows"><tr><td colspan="7" class="muted">—</td></tr></tbody>
         </table>
       </div>
 
@@ -184,22 +227,55 @@
       if (S("admin-secret").value) unlock();
 
       // ── simulation control ──
+      function worldConfig() {
+        return {
+          ticks_limit: Math.min(2000000,
+            parseInt(S("ticks-limit").value) || 2000000),
+          world_seed: parseInt(S("cfg-seed").value) || 7,
+          biome: S("cfg-biome").value,
+          resource_abundance: parseFloat(S("cfg-res").value) || 1.0,
+          fauna_abundance: parseFloat(S("cfg-fauna").value) || 1.0,
+          sea_level: parseFloat(S("cfg-sea").value) || 2.0,
+          amplitude: parseFloat(S("cfg-amp").value) || 1.0,
+        };
+      }
+      // live range-slider value labels
+      [["cfg-res", "cfg-res-val", (v) => v + "×"],
+       ["cfg-fauna", "cfg-fauna-val", (v) => v + "×"],
+       ["cfg-sea", "cfg-sea-val", (v) => v + " m"],
+       ["cfg-amp", "cfg-amp-val", (v) => v + "×"],
+      ].forEach(([id, label, fmt]) => {
+        const el = S(id), lb = S(label);
+        if (!el || !lb) return;
+        el.addEventListener("input", () => { lb.textContent = fmt(el.value); });
+      });
+
+      // readable error text: FastAPI 422 detail is an array of objects
+      function fmtDetail(detail) {
+        if (!detail) return "unknown error";
+        if (typeof detail === "string") return detail;
+        if (Array.isArray(detail)) {
+          return detail.map((e) =>
+            `${(e.loc || []).join(".")}: ${e.msg || JSON.stringify(e)}`
+          ).join("; ");
+        }
+        return JSON.stringify(detail);
+      }
+
       S("start-btn").addEventListener("click", async () => {
-        const r = await admin("/api/admin/sim/start", "POST",
-          { ticks_limit: parseInt(S("ticks-limit").value) || 2000000 });
-        setStatus(r.ok ? r.data.message : "rejected: " + r.data.detail);
+        const r = await admin("/api/admin/sim/start", "POST", worldConfig());
+        setStatus(r.ok ? r.data.message : "rejected: " + fmtDetail(r.data.detail));
         refreshWorlds(); refreshAudit();
       });
       S("stop-btn").addEventListener("click", async () => {
         const r = await admin("/api/admin/sim/stop", "POST");
-        setStatus(r.ok ? r.data.message : "rejected: " + r.data.detail);
+        setStatus(r.ok ? r.data.message : "rejected: " + fmtDetail(r.data.detail));
         refreshWorlds(); refreshAudit();
       });
       S("reset-btn").addEventListener("click", async () => {
-        if (!confirm("Reset the world to a fresh primordial state?")) return;
-        const r = await admin("/api/admin/sim/reset", "POST",
-          { ticks_limit: parseInt(S("ticks-limit").value) || 2000000 });
-        setStatus(r.ok ? r.data.message : "rejected: " + r.data.detail);
+        if (!confirm("Reset the world to a fresh state with the current config?")) return;
+        const r = await admin("/api/admin/sim/reset", "POST", worldConfig());
+        setStatus(r.ok ? r.data.message : "rejected: " + fmtDetail(r.data.detail));
         refreshWorlds(); refreshAudit();
       });
 
@@ -209,12 +285,23 @@
         const rows = S("world-rows");
         const ws = (r.data && r.data.worlds) || [];
         rows.innerHTML = "";
-        if (!ws.length) { rows.innerHTML = '<tr><td colspan="6" class="muted">no active world</td></tr>'; return; }
+        if (!ws.length) { rows.innerHTML = '<tr><td colspan="7" class="muted">no active world</td></tr>'; return; }
         ws.forEach((w) => {
           const tr = document.createElement("tr");
+          const c = w.config || {};
+          const cfgTxt = [
+            c.biome && c.biome !== "temperate" ? c.biome : "",
+            (c.resource_abundance && c.resource_abundance !== 1)
+              ? `res ${c.resource_abundance}×` : "",
+            (c.fauna_abundance && c.fauna_abundance !== 1)
+              ? `fauna ${c.fauna_abundance}×` : "",
+            (c.sea_level && c.sea_level !== 2) ? `sea ${c.sea_level} m` : "",
+            (c.amplitude && c.amplitude !== 1) ? `amp ${c.amplitude}×` : "",
+          ].filter(Boolean).join(", ") || "temperate (defaults)";
           tr.innerHTML =
             `<td>${esc(w.world_id)}</td><td>${esc(w.seed)}</td><td>${esc(w.tick)}</td>` +
             `<td>${esc(w.agent_count)}</td><td>${esc(w.status)}</td>` +
+            `<td><span class="muted" style="font-size:11px">${esc(cfgTxt)}</span></td>` +
             `<td class="row">
                <button class="btn warn" data-act="reset">Reset</button>
                <button class="btn danger" data-act="delete">Delete</button>
@@ -223,13 +310,13 @@
             const snap = S("snapshot-path").value.trim() || null;
             const rr = await admin(`/api/admin/world/reset/${esc(w.world_id)}`,
                                    "POST", { snapshot_path: snap });
-            setStatus(rr.ok ? rr.data.message : "rejected: " + rr.data.detail);
+            setStatus(rr.ok ? rr.data.message : "rejected: " + fmtDetail(rr.data.detail));
             refreshWorlds(); refreshAudit();
           });
           tr.querySelector('[data-act="delete"]').addEventListener("click", async () => {
             if (!confirm("Destroy this world instance? All state is discarded.")) return;
             const rr = await admin(`/api/admin/world/delete/${esc(w.world_id)}`, "DELETE");
-            setStatus(rr.ok ? rr.data.message : "rejected: " + rr.data.detail);
+            setStatus(rr.ok ? rr.data.message : "rejected: " + fmtDetail(rr.data.detail));
             refreshWorlds(); refreshAudit();
           });
           rows.appendChild(tr);
