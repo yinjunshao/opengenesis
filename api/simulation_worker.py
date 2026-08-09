@@ -225,7 +225,8 @@ class SimulationWorker:
         ph = hashlib.sha256((prompt_text or "").encode()).hexdigest()[:16]
         narr = (f"admin.audit: action={action}, agent_id={agent_id},"
                 f" mode={mode}, prompt_hash={ph}, admin_actor=backend-admin")
-        if os.environ.get("ADMIN_AUDIT_FULL"):
+        if os.environ.get("ADMIN_AUDIT_FULL", "").strip().lower() in (
+                "1", "true", "yes"):
             narr += f", prompt_text={prompt_text!r}"
         try:
             from orchestrator.event_validator import emit_code_event
