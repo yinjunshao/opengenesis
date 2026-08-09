@@ -213,6 +213,167 @@ class SimulationWorker:
             self._broadcast_status("world reset requested")
         return self.start_simulation(dict(config))
 
+    # ------------------------------------------------------------- admin API
+    def _audit(self, action: str, agent_id: str = "", mode: str = "",
+               prompt_text: str = "") -> None:
+        """Append an immutable admin.audit entry to the world event log."""
+        import hashlib
+        world = self._world_ref() if hasattr(self, "_world_ref") else self._world
+        if world is None:
+            return
+        ph = hashlib.sha256((prompt_text or "").encode()).hexdigest()[:16]
+        narr = (f"admin.audit: action={action}, agent_id={agent_id},"
+                f" mode={mode}, prompt_hash={ph}, admin_actor=backend-admin")
+        if os.environ.get("ADMIN_AUDIT_FULL"):
+            narr += f", prompt_text={prompt_text!r}"
+        try:
+            from orchestrator.event_validator import emit_code_event
+            emit_code_event(world, "admin.audit", narr,
+                            prerequisite_tags=["tick:>=0"], source="admin")
+        except Exception:  # noqa: BLE001 — audit must never break the sim
+            pass
+
+    def world_id(self) -> str:
+        world = self._world_ref() if hasattr(self, "_world_ref") else self._world
+        if world is None:
+            return ""
+        return f"seed{int(getattr(world, 'seed', 0))}"
+
+    def world_list(self) -> list[dict]:
+        """Active world instance descriptor (single-instance worker)."""
+        world = self._world_ref() if hasattr(self, "_world_ref") else self._world
+        if world is None or not self.is_running():
+            return []
+        return [{
+            "world_id": self.world_id(),
+            "seed": int(getattr(world, "seed", 0)),
+            "tick": int(getattr(world, "tick", 0)),
+            "agent_count": len(self._pool),
+            "status": self.status,
+            "created_at": float(getattr(world, "_created_at",
+                                        getattr(world, "created_at", 0.0))
+                                or 0.0),
+        }]
+
+    def reset_world(self, world_id: str,
+                    snapshot_path: str | None = None) -> tuple[bool, str]:
+        """Admin: reset the world; optionally boot from a snapshot file."""
+        current = self.world_id()
+        if current and world_id and world_id != current:
+            return False, f"unknown world {world_id} (current: {current})"
+        if snapshot_path:
+            ok, msg = self.load_world_path(snapshot_path)
+            if not ok:
+                return False, msg
+            self._audit("world_reset", agent_id=world_id,
+                        prompt_text=snapshot_path)
+            return True, f"world restored from {snapshot_path}"
+        cfg = dict(self.config or {})
+        cfg["ticks_limit"] = int(os.environ.get("OPENGENESIS_PERSISTENT_TICKS",
+                                                cfg.get("ticks_limit", 2000000)))
+        ok, msg = self.admin_reset(cfg)
+        self._audit("world_reset", agent_id=world_id)
+        return ok, msg
+
+    def delete_world(self, world_id: str) -> tuple[bool, str]:
+        """Admin: destroy the instance — stop ticks and discard all state."""
+        current = self.world_id()
+        if current and world_id and world_id != current:
+            return False, f"unknown world {world_id} (current: {current})"
+        self.stop_simulation()
+        with self._lock:
+            self._world = None
+            self._pool = []
+            self._ctx = None
+            self._loaded = None
+            self._last_public = {}
+            self._last_objects = {}
+            self._last_structures = {}
+            self._last_projectiles = set()
+            self._last_terrain = set()
+            self._last_native = {}
+            self.status = SimStatus.IDLE
+            self.tick = 0
+        self._audit("world_delete", agent_id=world_id)
+        return True, f"world {world_id or current or '(none)'} deleted"
+
+    def kill_agent(self, agent_id: str) -> tuple[bool, str]:
+        """Admin: immediately kill an agent inside the simulation."""
+        world = self._world_ref() if hasattr(self, "_world_ref") else self._world
+        if world is None:
+            return False, "no active world"
+        for life in list(self._pool):
+            if life.agent_id == agent_id:
+                life._die(world, int(getattr(world, "tick", 0)), "admin_kill")
+                self._audit("agent_kill", agent_id=agent_id)
+                return True, f"agent {agent_id} killed"
+        return False, f"no agent {agent_id} in the world"
+
+    def inspect_agent(self, agent_id: str) -> dict | None:
+        """Full agent dump: vitals, inventory, position, memories, sleep
+        state, pending admin influence, recent prompt context."""
+        world = self._world_ref() if hasattr(self, "_world_ref") else self._world
+        for life in self._pool:
+            if life.agent_id != agent_id:
+                continue
+            ph = getattr(life.traits, "physiology", None)
+            return {
+                "agent_id": agent_id,
+                "alive": bool(getattr(life.runtime, "alive", True)),
+                "position": dict(getattr(life.runtime, "position", {})),
+                "vitals": ph.model_dump() if ph is not None else None,
+                "inventory": [
+                    {"kind": getattr(i, "kind", "?"),
+                     "display_name": getattr(i, "display_name", ""),
+                     "weight": getattr(i, "weight", 0.0)}
+                    for i in getattr(life.runtime, "inventory", [])],
+                "sleeping": bool(getattr(life, "sleeping", False)),
+                "sleep_mode": getattr(life, "sleep_mode", None),
+                "sleep_ticks": getattr(life, "_sleep_ticks", 0),
+                "suspended": bool(getattr(life, "suspended", False)),
+                "memory": {
+                    "short_term": len(getattr(life.memory, "short_term", [])),
+                    "episodic": len(getattr(life.memory, "episodic", [])),
+                    "semantic": len(getattr(life.memory, "semantic", [])),
+                    "recent_short_term": [
+                        {"tick": getattr(r, "tick", 0),
+                         "outcome": getattr(r, "outcome", ""),
+                         "observation": (getattr(r, "observation", "") or "")[:120]}
+                        for r in list(getattr(life.memory, "short_term", []))[-5:]],
+                },
+                "last_observation":
+                    (getattr(life, "_last_observation", "") or "")[:400],
+                "pending_influence": getattr(life, "_admin_influence", None),
+                "chat_history_len": len(getattr(life, "chat_history", [])),
+                "chat_tail": [
+                    {"role": m.get("role"), "content": (m.get("content") or "")[:200]}
+                    for m in list(getattr(life, "chat_history", []))[-3:]],
+            }
+        return None
+
+    def inject_agent_influence(self, agent_id: str, mode: str,
+                               prompt_text: str) -> tuple[bool, str]:
+        """Admin influence: soft (in-world observation, agent may resist) or
+        compel (top-level one-tick directive, DEBUG ONLY). Both are transient
+        — consumed by the agent's next cognitive tick and then discarded."""
+        mode = str(mode or "").strip().lower()
+        if mode not in ("soft", "compel"):
+            return False, f"unknown mode {mode!r} (soft|compel)"
+        if not prompt_text or not str(prompt_text).strip():
+            return False, "prompt_text must not be empty"
+        for life in self._pool:
+            if life.agent_id == agent_id:
+                life._admin_influence = {
+                    "mode": mode, "prompt_text": str(prompt_text),
+                    "injected_at": int(getattr(
+                        self._world_ref() if hasattr(self, "_world_ref")
+                        else self._world, "tick", 0)),
+                }
+                self._audit("agent_influence", agent_id=agent_id, mode=mode,
+                            prompt_text=str(prompt_text))
+                return True, f"{mode} influence queued for {agent_id} (one tick)"
+        return False, f"no agent {agent_id} in the world"
+
     def load_world(self, save_id: str) -> tuple[bool, str]:
         """Reset the simulation and load a snapshot file. Rejects while the
         simulation is actively running (the guard is enforced here AND at
@@ -1194,3 +1355,9 @@ class SimulationWorker:
         self._broadcast(StatusMessage(status=self.status, tick=self.tick,
                                       ticks_limit=self.ticks_limit,
                                       message=message).model_dump())
+
+
+# ── process-wide simulation instance ──
+# All route modules (api.main, api.auth.routes, api.admin) share ONE worker;
+# main.py's lifespan binds the loop and auto-boots the persistent world.
+_WORKER = SimulationWorker()

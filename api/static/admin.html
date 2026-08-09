@@ -3,154 +3,346 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>OpenGenesis — Admin Debug Panel</title>
+  <title>OpenGenesis — Admin Panel</title>
   <link rel="stylesheet" href="style.css" />
   <style>
     body { font-family: system-ui, sans-serif; background: #14181d; color: #d8dde3;
            margin: 0; padding: 2rem; line-height: 1.5; }
-    .wrap { max-width: 720px; margin: 0 auto; }
+    .wrap { max-width: 980px; margin: 0 auto; }
     h1 { font-size: 1.4rem; }
     .card { background: #1a2027; border: 1px solid #2a333d; border-radius: 10px;
             padding: 1.2rem; margin: 1rem 0; }
     .card h2 { margin-top: 0; font-size: 1rem; }
     label { display: block; margin: .6rem 0 .2rem; font-size: .85rem; color: #9aa4ad; }
-    input, select { width: 100%; box-sizing: border-box; padding: .45rem .6rem; border-radius: 6px;
-            border: 1px solid #2a333d; background: #14191f; color: #d8dde3; }
+    input, select, textarea { width: 100%; box-sizing: border-box; padding: .45rem .6rem;
+            border-radius: 6px; border: 1px solid #2a333d; background: #14191f; color: #d8dde3; }
+    textarea { min-height: 80px; font-family: ui-monospace, Consolas, monospace; font-size: .8rem; }
     .btn { background: #2f6f4f; color: #fff; border: 0; border-radius: 6px;
-           padding: .5rem .9rem; font-size: .85rem; cursor: pointer; margin-right: .4rem; }
+           padding: .45rem .85rem; font-size: .82rem; cursor: pointer; margin-right: .4rem; }
     .btn.danger { background: #7a3b2f; }
+    .btn.warn { background: #8a6f2f; }
     .btn.ghost { background: #2a333d; color: #d8dde3; }
     .row { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
     #status { color: #7ecba1; font-size: .85rem; min-height: 1.2em; margin-top: .5rem; }
-    pre { background: #14191f; border: 1px solid #2a333d; border-radius: 8px;
-          padding: .6rem; font-size: .75rem; overflow-x: auto; color: #b8c4cc; max-height: 240px; }
+    table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+    th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #242c35; }
+    th { color: #9aa4ad; font-weight: 600; }
     .muted { color: #6b7680; font-size: .8rem; }
+    .danger-banner { background: #5a1f16; border: 1px solid #a43a24; color: #ffb4a0;
+            border-radius: 8px; padding: .7rem .9rem; font-size: .85rem; font-weight: 600;
+            margin: .6rem 0; }
+    .hidden { display: none; }
+    pre { background: #14191f; border: 1px solid #2a333d; border-radius: 8px; padding: .6rem;
+          font-size: .72rem; overflow-x: auto; color: #b8c4cc; max-height: 320px; }
+    #audit-log { max-height: 200px; overflow-y: auto; font-size: .72rem; }
+    .audit-entry { padding: .2rem 0; border-bottom: 1px dashed #242c35; color: #9fb4c8; }
+    .modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex;
+             align-items: center; justify-content: center; z-index: 50; }
+    .modal-card { background: #1a2027; border: 1px solid #3a4654; border-radius: 10px;
+             max-width: 760px; width: 92%; max-height: 82vh; overflow: auto; padding: 1.2rem; }
+    .user-row { padding: .4rem .2rem; border-bottom: 1px solid #242c35; }
+    .agent-chip { display: inline-block; background: #232c36; border-radius: 10px;
+             padding: 2px 8px; font-size: .72rem; margin: 2px; }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <h1>OpenGenesis — Admin Debug Panel</h1>
-    <p class="muted">Password-guarded; never linked from the main-site UIs.
-      Simulation start / stop / reset / snapshot-load live here only —
-      the world itself is persistent and always-on for everyone else.</p>
+    <h1>OpenGenesis — Admin Panel</h1>
+    <p class="muted">Password-guarded backend routes; NOT linked from the main
+      site. Navigate here manually (<code>/static/admin.html</code>). Every
+      action is written to the immutable <code>admin.audit</code> world-event log.
+      <code>compel</code> mode is debug-only and distorts simulation validity.</p>
 
-    <div class="card">
+    <div class="card" id="login-card">
       <h2>Authentication</h2>
-      <label>Admin secret (X-Admin-Secret; env OPENGENESIS_ADMIN_SECRET)</label>
+      <label>Admin secret (X-Admin-Secret; env ADMIN_SECRET)</label>
       <div class="row">
-        <input id="admin-secret" type="password" placeholder="dev-admin-secret" />
-        <button class="btn ghost" id="verify-btn">Verify</button>
+        <input id="admin-secret" type="password" placeholder="…" />
+        <button class="btn" id="verify-btn">Unlock</button>
       </div>
       <div id="status"></div>
     </div>
 
-    <div class="card">
-      <h2>Simulation control</h2>
-      <div class="row">
-        <button class="btn" id="start-btn">Start</button>
-        <button class="btn danger" id="stop-btn">Stop</button>
-        <button class="btn danger" id="reset-btn">Reset world (primordial)</button>
+    <div id="panels" class="hidden">
+      <div class="card">
+        <h2>Simulation control</h2>
+        <div class="row">
+          <button class="btn" id="start-btn">Start</button>
+          <button class="btn danger" id="stop-btn">Stop</button>
+          <button class="btn danger" id="reset-btn">Reset (primordial)</button>
+        </div>
+        <label>Ticks limit (start / reset)</label>
+        <input id="ticks-limit" type="number" value="2000000" />
       </div>
-      <label>Ticks limit (start / reset)</label>
-      <input id="ticks-limit" type="number" value="2000000" />
-      <label>World seed (start / reset)</label>
-      <input id="world-seed" type="number" value="7" />
-      <pre id="sim-status">—</pre>
+
+      <div class="card">
+        <h2>World instances</h2>
+        <div class="row">
+          <button class="btn ghost" id="refresh-world-btn">Refresh</button>
+          <label style="flex:1"><span class="muted">Snapshot path (optional for reset)</span>
+            <input id="snapshot-path" type="text" placeholder="path/to/snapshot.json.gz" />
+          </label>
+        </div>
+        <table>
+          <thead><tr><th>world_id</th><th>seed</th><th>tick</th>
+            <th>agents</th><th>status</th><th></th></tr></thead>
+          <tbody id="world-rows"><tr><td colspan="6" class="muted">—</td></tr></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Users &amp; agents</h2>
+        <div class="row">
+          <button class="btn ghost" id="refresh-users-btn">Refresh users</button>
+        </div>
+        <div id="user-list"><p class="muted">—</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Agent influence</h2>
+        <div class="danger-banner hidden" id="compel-warning">
+          ⚠ DEBUG ONLY — COMPEL DISTORTS SIMULATION VALIDITY; ruins research
+          dataset reproducibility. One tick only, then it vanishes.
+        </div>
+        <label>Agent id</label>
+        <input id="inf-agent" type="text" placeholder="avatar_… / smoke_…" />
+        <label>Mode</label>
+        <div class="row">
+          <label style="display:inline"><input type="radio" name="inf-mode" value="soft" checked />
+            Soft influence (agent may resist)</label>
+          <label style="display:inline"><input type="radio" name="inf-mode" value="compel" />
+            Compel (debug force)</label>
+        </div>
+        <label>Prompt text</label>
+        <textarea id="inf-text" placeholder="e.g. investigate the smoke to the north and report what you find…"></textarea>
+        <div class="row">
+          <button class="btn" id="inf-send">Send influence</button>
+          <button class="btn ghost" id="inf-inspect">Inspect agent</button>
+          <button class="btn danger" id="inf-kill">Kill agent</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Admin audit log (world events)</h2>
+        <button class="btn ghost" id="refresh-audit-btn">Refresh</button>
+        <div id="audit-log"><p class="muted">—</p></div>
+      </div>
     </div>
 
-    <div class="card">
-      <h2>Snapshot restore (admin-only world reset)</h2>
-      <div class="row">
-        <select id="save-select"></select>
-        <button class="btn ghost" id="refresh-saves-btn">Refresh</button>
-        <button class="btn" id="load-btn">Load snapshot</button>
+    <div class="modal hidden" id="inspect-modal">
+      <div class="modal-card">
+        <div class="row" style="justify-content:space-between">
+          <h2 id="inspect-title" style="margin:0">Agent</h2>
+          <button class="btn ghost" id="inspect-close">Close</button>
+        </div>
+        <pre id="inspect-body">—</pre>
       </div>
-      <p class="muted">Restores the world to a historical checkpoint; rejected
-        while the simulation is running (stop it first).</p>
-    </div>
-
-    <div class="card">
-      <h2>Raw internals</h2>
-      <button class="btn ghost" id="snapshot-btn">Fetch world snapshot</button>
-      <pre id="raw">—</pre>
     </div>
 
     <script>
       const S = (id) => document.getElementById(id);
-      const statusEl = S("status");
       const KEY = "og_admin_secret";
+      const statusEl = S("status");
       S("admin-secret").value = localStorage.getItem(KEY) || "";
       function setStatus(t) { statusEl.textContent = t; }
       function secret() { return S("admin-secret").value.trim(); }
+      const SECRET_OK = { "X-Admin-Secret": () => secret() };
       async function admin(path, method, body) {
         const res = await fetch(path, {
-          method: method || "POST",
+          method: method || "GET",
           headers: { "Content-Type": "application/json",
                      "X-Admin-Secret": secret() },
-          body: body ? JSON.stringify(body) : undefined,
+          body: body === undefined ? undefined : JSON.stringify(body),
         });
         const data = await res.json().catch(() => ({}));
         return { ok: res.ok, status: res.status, data };
       }
-      S("verify-btn").addEventListener("click", async () => {
-        localStorage.setItem(KEY, secret());
-        const r = await admin("/api/admin/sim/stop");  // no-op probe
-        setStatus(r.ok || r.status === 403 ? (r.ok ? "secret accepted" : "secret rejected") : "secret accepted");
-      });
-      async function refreshStatus() {
-        const res = await fetch("/api/status");
-        const st = await res.json();
-        S("sim-status").textContent = JSON.stringify(st, null, 1);
+      function esc(s) {
+        return String(s == null ? "" : s).replace(/[&<>"']/g,
+          (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;",
+                    '"': "&quot;", "'": "&#39;" }[c]));
       }
+
+      async function unlock() {
+        localStorage.setItem(KEY, secret());
+        const r = await admin("/api/admin/world/list", "GET");
+        if (r.ok) {
+          S("panels").classList.remove("hidden");
+          S("login-card").querySelector("h2").textContent = "Authentication (unlocked)";
+          setStatus("admin secret accepted");
+          refreshWorlds(); refreshUsers(); refreshAudit();
+        } else {
+          S("panels").classList.add("hidden");
+          setStatus(r.status === 403 ? "secret rejected (403)" : "server unreachable");
+        }
+      }
+      S("verify-btn").addEventListener("click", unlock);
+      S("admin-secret").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") unlock();
+      });
+      if (S("admin-secret").value) unlock();
+
+      // ── simulation control ──
       S("start-btn").addEventListener("click", async () => {
-        const r = await admin("/api/admin/sim/start", "POST", {
-          ticks_limit: parseInt(S("ticks-limit").value) || 2000000,
-          world_seed: parseInt(S("world-seed").value) || 7,
-        });
+        const r = await admin("/api/admin/sim/start", "POST",
+          { ticks_limit: parseInt(S("ticks-limit").value) || 2000000 });
         setStatus(r.ok ? r.data.message : "rejected: " + r.data.detail);
-        refreshStatus();
+        refreshWorlds(); refreshAudit();
       });
       S("stop-btn").addEventListener("click", async () => {
         const r = await admin("/api/admin/sim/stop", "POST");
         setStatus(r.ok ? r.data.message : "rejected: " + r.data.detail);
-        refreshStatus();
+        refreshWorlds(); refreshAudit();
       });
       S("reset-btn").addEventListener("click", async () => {
-        if (!confirm("Reset the world to a fresh primordial state? This cannot be undone.")) return;
-        const r = await admin("/api/admin/sim/reset", "POST", {
-          ticks_limit: parseInt(S("ticks-limit").value) || 2000000,
-          world_seed: parseInt(S("world-seed").value) || 7,
-        });
+        if (!confirm("Reset the world to a fresh primordial state?")) return;
+        const r = await admin("/api/admin/sim/reset", "POST",
+          { ticks_limit: parseInt(S("ticks-limit").value) || 2000000 });
         setStatus(r.ok ? r.data.message : "rejected: " + r.data.detail);
-        refreshStatus();
+        refreshWorlds(); refreshAudit();
       });
-      async function refreshSaves() {
-        const res = await fetch("/api/world/saves");
-        const data = await res.json();
-        const sel = S("save-select");
-        sel.innerHTML = "";
-        (data.saves || []).forEach((sid) => {
-          const o = document.createElement("option");
-          o.value = sid; o.textContent = sid;
-          sel.appendChild(o);
+
+      // ── world manager ──
+      async function refreshWorlds() {
+        const r = await admin("/api/admin/world/list", "GET");
+        const rows = S("world-rows");
+        const ws = (r.data && r.data.worlds) || [];
+        rows.innerHTML = "";
+        if (!ws.length) { rows.innerHTML = '<tr><td colspan="6" class="muted">no active world</td></tr>'; return; }
+        ws.forEach((w) => {
+          const tr = document.createElement("tr");
+          tr.innerHTML =
+            `<td>${esc(w.world_id)}</td><td>${esc(w.seed)}</td><td>${esc(w.tick)}</td>` +
+            `<td>${esc(w.agent_count)}</td><td>${esc(w.status)}</td>` +
+            `<td class="row">
+               <button class="btn warn" data-act="reset">Reset</button>
+               <button class="btn danger" data-act="delete">Delete</button>
+             </td>`;
+          tr.querySelector('[data-act="reset"]').addEventListener("click", async () => {
+            const snap = S("snapshot-path").value.trim() || null;
+            const rr = await admin(`/api/admin/world/reset/${esc(w.world_id)}`,
+                                   "POST", { snapshot_path: snap });
+            setStatus(rr.ok ? rr.data.message : "rejected: " + rr.data.detail);
+            refreshWorlds(); refreshAudit();
+          });
+          tr.querySelector('[data-act="delete"]').addEventListener("click", async () => {
+            if (!confirm("Destroy this world instance? All state is discarded.")) return;
+            const rr = await admin(`/api/admin/world/delete/${esc(w.world_id)}`, "DELETE");
+            setStatus(rr.ok ? rr.data.message : "rejected: " + rr.data.detail);
+            refreshWorlds(); refreshAudit();
+          });
+          rows.appendChild(tr);
         });
       }
-      S("refresh-saves-btn").addEventListener("click", refreshSaves);
-      S("load-btn").addEventListener("click", async () => {
-        const sid = S("save-select").value;
-        if (!sid) { setStatus("no snapshot selected"); return; }
-        const r = await admin("/api/admin/world/load", "POST", { save_id: sid });
-        setStatus(r.ok ? r.data.message : "rejected: " + r.data.detail);
-        refreshStatus();
+      S("refresh-world-btn").addEventListener("click", refreshWorlds);
+
+      // ── users & agents ──
+      async function refreshUsers() {
+        const r = await admin("/api/admin/user/list", "GET");
+        const ul = S("user-list");
+        const users = (r.data && r.data.users) || [];
+        ul.innerHTML = "";
+        if (!users.length) { ul.innerHTML = '<p class="muted">no registered users</p>'; return; }
+        users.forEach((u) => {
+          const div = document.createElement("div");
+          div.className = "user-row";
+          div.innerHTML =
+            `<b>${esc(u.username)}</b> <span class="muted">#${esc(u.user_id)} ·
+             tier ${esc(u.tier)} · ${esc(u.character_credits)} char credits ·
+             ${esc(u.observation_credits)} obs credits · ${esc(u.active_sessions)} sessions</span>` +
+            `<div class="row">
+               <button class="btn danger" data-u="del">Delete user</button>
+             </div>
+             <div>${(u.agent_ids || []).map((a) =>
+               `<span class="agent-chip">${esc(a)}
+                 <a href="#" data-a="kill" data-id="${esc(a)}" style="color:#ff9d8a">☠</a>
+                 <a href="#" data-a="inspect" data-id="${esc(a)}" style="color:#9fd39f">🔍</a>
+               </span>`).join("") || '<span class="muted">no agents</span>'}
+             </div>`;
+          div.querySelector('[data-u="del"]').addEventListener("click", async () => {
+            if (!confirm(`Delete user ${u.username} and all their agents?`)) return;
+            const rr = await admin(`/api/admin/user/delete/${u.user_id}`, "DELETE");
+            setStatus(rr.ok ? rr.data.message : "rejected: " + rr.data.detail);
+            refreshUsers(); refreshAudit();
+          });
+          div.querySelectorAll('[data-a]').forEach((el) => {
+            el.addEventListener("click", async (ev) => {
+              ev.preventDefault();
+              const id = el.dataset.id;
+              if (el.dataset.a === "kill") {
+                const rr = await admin(`/api/admin/agent/kill/${esc(id)}`, "POST");
+                setStatus(rr.ok ? rr.data.message : "rejected: " + rr.data.detail);
+                refreshAudit();
+              } else { await showInspect(id); }
+            });
+          });
+          ul.appendChild(div);
+        });
+      }
+      S("refresh-users-btn").addEventListener("click", refreshUsers);
+
+      // ── inspect modal ──
+      async function showInspect(agentId) {
+        const r = await admin(`/api/admin/agent/inspect/${esc(agentId)}`, "GET");
+        S("inspect-title").textContent = "Agent " + agentId;
+        S("inspect-body").textContent = r.ok
+          ? JSON.stringify(r.data, null, 2)
+          : ("rejected: " + (r.data.detail || r.status));
+        S("inspect-modal").classList.remove("hidden");
+      }
+      S("inspect-close").addEventListener("click",
+        () => S("inspect-modal").classList.add("hidden"));
+      S("inspect-modal").addEventListener("click", (e) => {
+        if (e.target === S("inspect-modal")) S("inspect-modal").classList.add("hidden");
       });
-      S("snapshot-btn").addEventListener("click", async () => {
+
+      // ── influence panel ──
+      function currentMode() {
+        const r = document.querySelector('input[name="inf-mode"]:checked');
+        return r ? r.value : "soft";
+      }
+      document.querySelectorAll('input[name="inf-mode"]').forEach((r) => {
+        r.addEventListener("change", () => {
+          S("compel-warning").classList.toggle("hidden", currentMode() !== "compel");
+        });
+      });
+      S("inf-send").addEventListener("click", async () => {
+        const aid = S("inf-agent").value.trim();
+        if (!aid) { setStatus("enter an agent id first"); return; }
+        const rr = await admin(`/api/admin/agent/influence/${esc(aid)}`, "POST", {
+          mode: currentMode(), prompt_text: S("inf-text").value,
+        });
+        setStatus(rr.ok ? rr.data.message + " (hash " + rr.data.prompt_hash + ")"
+                        : "rejected: " + (rr.data.detail || rr.status));
+        refreshAudit();
+      });
+      S("inf-inspect").addEventListener("click", async () => {
+        const aid = S("inf-agent").value.trim();
+        if (aid) await showInspect(aid);
+      });
+      S("inf-kill").addEventListener("click", async () => {
+        const aid = S("inf-agent").value.trim();
+        if (!aid) { setStatus("enter an agent id first"); return; }
+        if (!confirm(`Kill agent ${aid}?`)) return;
+        const rr = await admin(`/api/admin/agent/kill/${esc(aid)}`, "POST");
+        setStatus(rr.ok ? rr.data.message : "rejected: " + (rr.data.detail || rr.status));
+        refreshAudit();
+      });
+
+      // ── audit log (from the public world event stream) ──
+      async function refreshAudit() {
         const res = await fetch("/api/snapshot");
-        const snap = await res.json();
-        S("raw").textContent = JSON.stringify(snap, null, 1).slice(0, 8000);
-      });
-      refreshStatus();
-      refreshSaves();
-      setInterval(refreshStatus, 3000);
+        const snap = await res.json().catch(() => ({}));
+        const evs = (snap.events || []).filter((e) =>
+          String(e.event_type || "").startsWith("admin.audit"));
+        const box = S("audit-log");
+        if (!evs.length) { box.innerHTML = '<p class="muted">no admin.audit events yet</p>'; return; }
+        box.innerHTML = evs.slice(-40).reverse().map((e) =>
+          `<div class="audit-entry">[t${esc(e.tick)}] ${esc(e.narrative)}</div>`).join("");
+      }
+      S("refresh-audit-btn").addEventListener("click", refreshAudit);
+
+      if (!S("admin-secret").value) S("panels").classList.add("hidden");
     </script>
   </div>
 </body>

@@ -91,9 +91,9 @@ def test_movement_surfaces():
     terr = TerrainChunkSystem(seed=77)   # seed 77: every material present
     wm_ = WorldMap(terrain=terr)
     # deterministic probe locations for seed 77 (verified by scan)
-    deep_spot = (-252.0, 220.0)
-    mud_spot = (-236.0, 156.0)
-    qs_spot = (148.0, 132.0)
+    deep_spot = (-255.5, 219.9)
+    mud_spot = (-237.2, 174.2)
+    qs_spot = (128.5, 201.6)
     check("found deep water cell",
           terr.surface_at(*deep_spot).surface_material == "deep_water",
           terr.surface_at(*deep_spot).surface_material)
@@ -147,7 +147,7 @@ def test_bog_injury():
     world.tick = 300
     terr = TerrainChunkSystem(seed=77)
     wm_ = WorldMap(terrain=terr)
-    bog = (-236.0, 164.0)
+    bog = (-246.4, 192.5)
     check("found bog cell",
           terr.surface_at(*bog).surface_material == "bog",
           terr.surface_at(*bog).surface_material)

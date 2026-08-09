@@ -183,10 +183,14 @@ class TerrainChunkSystem:
         """Generate an 8x8 height grid for chunk (cx, cy), meters."""
         ox, oy = cx * CHUNK_SIZE, cy * CHUNK_SIZE
         grid = []
+        span = CHUNK_SIZE / (SAMPLES - 1)   # full chunk coverage — samples
+        # span 0..CHUNK_SIZE so chunk (cx+1)'s first sample sits on the SAME
+        # world point as chunk cx's last sample (value noise is position-pure,
+        # so shared edges match exactly and the map renders seamless)
         for i in range(SAMPLES):
             row = []
             for j in range(SAMPLES):
-                x, y = ox + i * GRID_STEP, oy + j * GRID_STEP
+                x, y = ox + i * span, oy + j * span
                 # large-scale continent (128 m cells) + medium detail (32 m)
                 continent = _value_noise(self.seed ^ 0x51AB, x, y, 128.0)
                 detail = _value_noise(self.seed ^ 0x9E37, x, y, 32.0)
@@ -402,8 +406,10 @@ class TerrainChunkSystem:
         rows = self._surfaces.get((cx, cy))
         if rows is None:
             return SurfaceCell()
-        li = min(SAMPLES - 1, max(0, int((x - cx * CHUNK_SIZE) // GRID_STEP)))
-        lj = min(SAMPLES - 1, max(0, int((y - cy * CHUNK_SIZE) // GRID_STEP)))
+        li = min(SAMPLES - 1, max(0,
+                int((x - cx * CHUNK_SIZE) / CHUNK_SIZE * (SAMPLES - 1))))
+        lj = min(SAMPLES - 1, max(0,
+                int((y - cy * CHUNK_SIZE) / CHUNK_SIZE * (SAMPLES - 1))))
         return rows[li][lj]
 
     def all_loaded_surfaces(self) -> dict:
@@ -452,7 +458,7 @@ class TerrainChunkSystem:
             "world_seed": world_seed,
             "seed_int": self.seed,
             "chunk_size_m": CHUNK_SIZE,
-            "grid_step_m": GRID_STEP,
+            "grid_step_m": round(CHUNK_SIZE / (SAMPLES - 1), 3),
             "chunk_count": len(chunks),
             "chunks": chunks,
         }

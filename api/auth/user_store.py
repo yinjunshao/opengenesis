@@ -367,6 +367,69 @@ class UserStore:
             finally:
                 conn.close()
 
+    # ------------------------------------------------------------- admin
+    def list_users(self) -> List[dict]:
+        """All registered users with tier, credits and spawned agent ids
+        (admin world/user manager)."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT u.id, u.username, u.tier, u.character_credits,"
+                    " u.observation_credits, u.concurrent_agents, u.created_at,"
+                    " (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id)"
+                    " AS active_sessions"
+                    " FROM users u ORDER BY u.id").fetchall()
+                agents = conn.execute(
+                    "SELECT user_id, agent_id FROM user_agents"
+                    " ORDER BY created_at").fetchall()
+                by_user: dict = {}
+                for a in agents:
+                    by_user.setdefault(a["user_id"], []).append(a["agent_id"])
+                return [{
+                    "user_id": r["id"],
+                    "username": r["username"],
+                    "tier": r["tier"],
+                    "character_credits": r["character_credits"],
+                    "observation_credits": r["observation_credits"],
+                    "concurrent_agents": r["concurrent_agents"],
+                    "active_sessions": r["active_sessions"],
+                    "created_at": r["created_at"],
+                    "agent_ids": by_user.get(r["id"], []),
+                } for r in rows]
+            finally:
+                conn.close()
+
+    def delete_user(self, user_id: int) -> bool:
+        """Delete a user account + sessions + ledger rows + agent records."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute("DELETE FROM users WHERE id = ?",
+                                   (user_id,))
+                conn.execute("DELETE FROM sessions WHERE user_id = ?",
+                             (user_id,))
+                conn.execute("DELETE FROM credit_ledger WHERE user_id = ?",
+                             (user_id,))
+                conn.execute("DELETE FROM user_agents WHERE user_id = ?",
+                             (user_id,))
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    def agents_of_user(self, user_id: int) -> List[str]:
+        """Agent ids registered to a user (to kill on account deletion)."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT agent_id FROM user_agents WHERE user_id = ?",
+                    (user_id,)).fetchall()
+                return [r["agent_id"] for r in rows]
+            finally:
+                conn.close()
+
 
 _STORE: Optional[UserStore] = None
 _STORE_LOCK = threading.Lock()

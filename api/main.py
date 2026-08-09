@@ -36,11 +36,10 @@ from api.simulation_worker import SimulationWorker, _WORKER
 
 # auth / user-portal / researcher-portal routes (prototype credit subsystem)
 from api.auth.routes import router as auth_router
+from api.simulation_worker import _WORKER as worker
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
-worker = SimulationWorker()
-_WORKER = worker   # module handle for auth/researcher routes
 clients: Set[WebSocket] = set()
 _broadcast_queue: Optional[asyncio.Queue] = None
 
@@ -157,17 +156,12 @@ async def api_world_saves() -> dict:
 
 
 # ------------------------------------------------------------ admin routes
-# Password-guarded via X-Admin-Secret (env OPENGENESIS_ADMIN_SECRET; dev
-# default). Never surfaced on the main-site UI — admin.html only.
+# Password-guarded via X-Admin-Secret (env ADMIN_SECRET / fallback
+# OPENGENESIS_ADMIN_SECRET; fail-closed when unset — no hard-coded secret).
+# Never surfaced on the main-site UI — admin.html only.
+from api.admin import admin_router, require_admin  # noqa: E402
 
-def _admin_secret() -> str:
-    return os.environ.get("OPENGENESIS_ADMIN_SECRET", "dev-admin-secret")
-
-
-def _require_admin(request) -> None:
-    if request.headers.get("X-Admin-Secret", "") != _admin_secret():
-        raise HTTPException(status_code=403, detail="admin secret required")
-
+app.include_router(admin_router)
 
 def _start_config(req: StartRequest) -> dict:
     return {
@@ -188,7 +182,7 @@ def _start_config(req: StartRequest) -> dict:
 
 @app.post("/api/admin/sim/start", response_model=StartResponse)
 async def api_admin_sim_start(request: Request, req: StartRequest) -> StartResponse:
-    _require_admin(request)
+    require_admin(request)
     ok, message = worker.start_simulation(_start_config(req))
     if not ok:
         raise HTTPException(status_code=409, detail=message)
@@ -197,7 +191,7 @@ async def api_admin_sim_start(request: Request, req: StartRequest) -> StartRespo
 
 @app.post("/api/admin/sim/stop", response_model=StartResponse)
 async def api_admin_sim_stop(request: Request) -> StartResponse:
-    _require_admin(request)
+    require_admin(request)
     worker.stop_simulation()
     return StartResponse(ok=True, message="stop requested")
 
@@ -205,7 +199,7 @@ async def api_admin_sim_stop(request: Request) -> StartResponse:
 @app.post("/api/admin/sim/reset", response_model=StartResponse)
 async def api_admin_sim_reset(request: Request, req: StartRequest) -> StartResponse:
     """Stop + bootstrap a fresh primordial world (clears staged snapshots)."""
-    _require_admin(request)
+    require_admin(request)
     ok, message = worker.admin_reset(_start_config(req))
     if not ok:
         raise HTTPException(status_code=409, detail=message)
@@ -215,7 +209,7 @@ async def api_admin_sim_reset(request: Request, req: StartRequest) -> StartRespo
 @app.post("/api/admin/world/load")
 async def api_admin_world_load(request: Request, req: WorldLoadRequest) -> dict:
     """Restore a historical checkpoint (admin-only world reset)."""
-    _require_admin(request)
+    require_admin(request)
     ok, message = worker.load_world(req.save_id)
     if not ok:
         raise HTTPException(status_code=404, detail=message)

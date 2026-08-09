@@ -67,7 +67,9 @@ def spawn_worker(port: int) -> subprocess.Popen:
         [p for p in (ROOT, ENGINE) if p] +
         [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p])
     # secrets: pass through from the environment ONLY — zero hardcoded keys;
-    # mock brain means no key is even required for this run
+    # mock brain means no key is even required for this run. Admin routes
+    # fail closed without ADMIN_SECRET — set a test-only dummy for the run.
+    env["ADMIN_SECRET"] = "dev-admin-secret"
     for k in ("OPENROUTER_API_KEY", "OPENGENESIS_API_KEY",
               "OPENGENESIS_API_ENDPOINT"):
         if os.environ.get(k):
@@ -165,6 +167,22 @@ def main() -> int:
 
         check("a) public /api/start removed (admin-only now)",
               _http_raises(f"http://127.0.0.1:{port}/api/start", "POST", {}))
+        check("a) admin world/list without secret → 403",
+              _http_raises(f"http://127.0.0.1:{port}/api/admin/world/list"))
+        # the auto-boot thread materialises the world asynchronously — poll
+        # until the admin view sees it (bounded)
+        wl = {"worlds": []}
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            wl = http_json(f"http://127.0.0.1:{port}/api/admin/world/list",
+                           headers={"X-Admin-Secret": "dev-admin-secret"})
+            if wl.get("worlds"):
+                break
+            time.sleep(0.3)
+        check("a) admin world/list with secret lists the world",
+              isinstance(wl.get("worlds"), list)
+              and len(wl["worlds"]) == 1
+              and wl["worlds"][0]["agent_count"] >= 3, str(wl)[:160])
         st1 = http_json(f"http://127.0.0.1:{port}/api/status")
         check("a) status running after start", st1.get("status") == "running",
               str(st1.get("status")))

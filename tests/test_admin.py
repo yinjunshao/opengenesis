@@ -145,7 +145,132 @@ ok4, msg4 = worker.load_world_path(snap_path)
 check("load rejected while running", not ok4 and "running" in msg4, msg4)
 w._close_logs()
 
+# ── A5: admin secret guard (403 fail-closed) ──
+print("A5. admin secret guard")
+import os as _os
+from fastapi import HTTPException as _HE
+from api.admin import require_admin
+_os.environ["ADMIN_SECRET"] = "test-secret-abc"
+class _R:
+    def __init__(self, hdr): self.headers = hdr
+try:
+    require_admin(_R({}))
+    check("missing secret → 403", False)
+except _HE as e:
+    check("missing secret → 403", e.status_code == 403)
+try:
+    require_admin(_R({"X-Admin-Secret": "wrong"}))
+    check("wrong secret → 403", False)
+except _HE as e:
+    check("wrong secret → 403", e.status_code == 403)
+try:
+    require_admin(_R({"X-Admin-Secret": "test-secret-abc"}))
+    check("correct secret accepted", True)
+except _HE:
+    check("correct secret accepted", False)
+try:
+    require_admin(_R({}))
+    check("fail-closed when secret unset", False)
+except _HE as e:
+    pass
+_os.environ.pop("ADMIN_SECRET", None)
+_os.environ["OPENGENESIS_ADMIN_SECRET"] = "test-secret-abc"
+try:
+    require_admin(_R({"X-Admin-Secret": "test-secret-abc"}))
+    check("fallback OPENGENESIS_ADMIN_SECRET accepted", True)
+except _HE:
+    check("fallback OPENGENESIS_ADMIN_SECRET accepted", False)
+_os.environ.pop("OPENGENESIS_ADMIN_SECRET", None)
+
+# ── A6: soft influence — injected as observation, consumed in one tick ──
+print("A6. soft influence (one tick, agent may resist)")
+w, pool, worker = _worker_with_sim()
+ok6, msg6 = worker.inject_agent_influence(
+    "smoke_000", "soft", "A strange purple light flickers to the north.")
+check("soft influence accepted", ok6, msg6)
+check("influence queued on agent", pool[0]._admin_influence is not None)
+_run(w, pool, 1)
+chat = pool[0].chat_history
+check("soft text appears in the next prompt",
+      any("purple light flickers" in m.get("content", "")
+          for m in chat), str(chat[-1].get("content", "")[:80]))
+check("soft influence consumed after one tick",
+      pool[0]._admin_influence is None)
+_run(w, pool, 1)
+newest = [m for m in pool[0].chat_history if m.get("role") == "user"][-1]
+check("soft text NOT re-injected in later prompts",
+      "purple light flickers" not in newest.get("content", ""))
+w._close_logs()
+
+# ── A7: compel — top-level one-tick directive + immutable audit ──
+print("A7. compel influence (debug only, one tick, audited)")
+w, pool, worker = _worker_with_sim()
+ok7, msg7 = worker.inject_agent_influence(
+    "smoke_000", "compel", "Walk north exactly 20 metres.")
+check("compel accepted", ok7, msg7)
+audit = [e for e in w.events if e.get("event_type") == "admin.audit"]
+check("compel audited in world event log", len(audit) == 1, str(len(audit)))
+check("audit carries action/mode/hash",
+      "action=agent_influence" in audit[0].get("narrative", "")
+      and "mode=compel" in audit[0].get("narrative", "")
+      and "prompt_hash=" in audit[0].get("narrative", ""),
+      audit[0].get("narrative", ""))
+check("audit does NOT leak raw prompt by default",
+      "Walk north" not in audit[0].get("narrative", ""))
+_run(w, pool, 1)
+chat = pool[0].chat_history
+last_user = [m for m in chat if m.get("role") == "user"][-1]
+check("compel directive at TOP of next prompt",
+      last_user.get("content", "").startswith(
+          "[ADMIN COMPEL DIRECTIVE — SIMULATION DEBUG ONLY]"),
+      last_user.get("content", "")[:60])
+check("compel consumed after one tick",
+      pool[0]._admin_influence is None)
+_run(w, pool, 1)
+newest = [m for m in pool[0].chat_history if m.get("role") == "user"][-1]
+check("compel directive NOT re-injected in later prompts",
+      "[ADMIN COMPEL DIRECTIVE" not in newest.get("content", ""))
+check("invalid influence mode rejected",
+      not worker.inject_agent_influence("smoke_000", "brainwash", "x")[0])
+check("unknown agent rejected",
+      not worker.inject_agent_influence("nope_999", "soft", "x")[0])
+w._close_logs()
+
+# ── A8: admin kill + inspect ──
+print("A8. kill + inspect")
+w, pool, worker = _worker_with_sim()
+ok8, msg8 = worker.kill_agent("smoke_000")
+check("admin kill accepted", ok8, msg8)
+check("agent dead after kill",
+      getattr(pool[0].runtime, "alive", True) is False)
+dump = worker.inspect_agent("smoke_001")
+check("inspect returns full dump",
+      dump is not None and "vitals" in dump and "inventory" in dump
+      and "memory" in dump and "sleeping" in dump)
+check("inspect unknown agent → None", worker.inspect_agent("x999") is None)
+w._close_logs()
+
+# ── A9: user list / delete (store-level) ──
+print("A9. user list/delete")
+import tempfile as _tf
+from api.auth.user_store import UserStore
+db = _tf.mktemp(prefix="og_adm_", suffix=".db")
+st = UserStore(db_path=db)
+ok9, _ = st.register("adminuser", "password123")
+u = st.get_user(1) if ok9 else None
+check("user registered", ok9 and u is not None)
+lst = st.list_users()
+check("list_users returns the user with credits + agent ids",
+      len(lst) == 1 and lst[0]["username"] == "adminuser"
+      and "agent_ids" in lst[0] and "tier" in lst[0], str(lst))
+st.record_user_agent(1, "avatar_0001", "seed7", "abc")
+check("agents_of_user", st.agents_of_user(1) == ["avatar_0001"])
+check("delete_user removes account", st.delete_user(1) is True)
+check("user gone after delete", st.get_user(1) is None
+      and st.list_users() == [])
+
 print(f"\n=== {len(PASS)} passed, {len(FAIL)} failed ===")
 if FAIL:
     print("FAILED:", FAIL)
     sys.exit(1)
+print("ALL GREEN")

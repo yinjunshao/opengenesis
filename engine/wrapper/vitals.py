@@ -93,6 +93,14 @@ class VitalConfig:
     rest_debt_reduction_per_tick: float = 6.0   # max REST benefit (anti-exploit)
     rest_min_debt: float = 25.0              # below this REST gives no benefit
     overrest_penalty: float = 0.3            # sleeping while already rested
+    # ── sleep state machine (engine-managed; NEVER delegated to the LLM) ──
+    collapse_debt: float = 95.0              # sleep_debt ≥ this → involuntary
+                                             # collapse-sleep (homeostat rule)
+    collapse_grace_ticks: int = 3            # collapse sleep: grace delay
+                                             # before the rested wake triggers
+    max_sleep_ticks: int = 120               # absolute failsafe — force-wake
+                                             # any agent asleep longer than this
+    sleep_wake_debt: float = 25.0            # wake once sleep_debt ≤ this
     eat_hunger_restore: float = 25.0         # hunger units per serving
     drink_thirst_restore: float = 30.0
     drink_range_m: float = 10.0              # distance to a water surface cell

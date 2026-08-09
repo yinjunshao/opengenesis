@@ -293,6 +293,136 @@ def test_worker_wire():
     world._close_logs()
 
 
+def test_engine_managed_sleep():
+    print("\nV8 engine-managed sleep: hard wake rules, no LLM while asleep,\n"
+          "    excess event capped per session, max-sleep failsafe")
+    from wrapper.lifecycle import create_agent
+    from wrapper.schemas import BrainSocketConfig
+    from simulation.context import get_context
+
+    world, out = _world()
+    world.tick = 300
+    life = create_agent(agent_id="v8", world=world,
+                        brain_cfg=BrainSocketConfig(brain_type="mock"))
+    life.vitals_active = True
+    ctx = get_context(world)
+    life._context = ctx
+    ctx.register_public(type("P", (), {
+        "agent_id": "v8", "position": {"x": 0.0, "y": 0.0, "z": 1.0},
+        "visible_equipment": {}})())
+    life.traits.physiology.sleep_debt = 80.0
+
+    # voluntary sleep entry via a REST action
+    res = life._resolve_rest(ctx, {}, world, 300)
+    check("voluntary sleep entry", res["applied"] and life.sleeping
+          and life.sleep_mode == "voluntary", res["outcome"])
+
+    # while asleep: NO LLM calls (check within the first ticks, before wake)
+    before = life.stats.llm_calls
+    for t in range(301, 304):
+        world.tick = t
+        life.tick(world)
+    check("no LLM calls while asleep", life.stats.llm_calls == before,
+          f"{life.stats.llm_calls} vs {before}")
+    check("still asleep after 3 ticks", life.sleeping)
+    # keep ticking until the engine wakes the agent (hard rule)
+    t = 304
+    while life.sleeping and t < 340:
+        world.tick = t
+        life.tick(world)
+        t += 1
+    check("woke automatically (hard rule)", not life.sleeping)
+    check("sleep debt recovered while asleep",
+          life.traits.physiology.sleep_debt <= 25,
+          f"debt={life.traits.physiology.sleep_debt}")
+    wake = [e for e in world.events
+            if e.get("event_type") == "physio.wake:natural"]
+    check("single natural wake event", len(wake) == 1, str(len(wake)))
+
+    # excess event cap: resting while already rested → ≤1 excess per session
+    life.traits.physiology.sleep_debt = 10.0   # already rested
+    res = life._resolve_rest(ctx, {}, world, 340)
+    check("rest while rested still enters sleep",
+          res["applied"] and life.sleeping, res["outcome"])
+    before_ex = sum(1 for e in world.events
+                    if e.get("event_type") == "physio.sleep.excess")
+    world.tick = 341
+    life.tick(world)          # asleep + rested → excess path in engine rest
+    world.tick = 342
+    life.tick(world)          # excess capped (flag); wakes at debt ≤ 25
+    after_ex = sum(1 for e in world.events
+                   if e.get("event_type") == "physio.sleep.excess")
+    check("sleep.excess capped at one per session", after_ex - before_ex == 1,
+          f"{after_ex - before_ex} excess events")
+
+    # absolute max-sleep failsafe
+    life.traits.physiology.sleep_debt = 60.0
+    life.sleeping = True
+    life.sleep_mode = "voluntary"
+    life._sleep_ticks = 118
+    life._excess_event_emitted = False
+    world.tick = 360
+    life.tick(world)              # tick 119 — under the 120 cap
+    check("still asleep under the cap", life.sleeping)
+    world.tick = 361
+    life.tick(world)              # tick 120 → forced wake
+    check("forced wake at max-sleep cap", not life.sleeping)
+    forced = [e for e in world.events
+              if e.get("event_type") == "physio.wake:forced"]
+    check("forced wake event emitted", len(forced) == 1)
+    world._close_logs()
+
+
+def test_collapse_sleep():
+    print("\nV9 collapse-sleep: extreme fatigue → engine-forced sleep,\n"
+         "    grace delay, eventual wake, no permanent coma")
+    from wrapper.lifecycle import create_agent
+    from wrapper.schemas import BrainSocketConfig
+    from simulation.context import get_context
+
+    world, out = _world()
+    world.tick = 300
+    life = create_agent(agent_id="v9", world=world,
+                        brain_cfg=BrainSocketConfig(brain_type="mock"))
+    life.vitals_active = True
+    ctx = get_context(world)
+    life._context = ctx
+    ctx.register_public(type("P", (), {
+        "agent_id": "v9", "position": {"x": 0.0, "y": 0.0, "z": 1.0},
+        "visible_equipment": {}})())
+    life.traits.physiology.sleep_debt = 96.0   # beyond the collapse threshold
+
+    world.tick = 301
+    life.tick(world)              # vitals tick → collapse entry
+    check("collapse-sleep entered (engine rule)",
+          life.sleeping and life.sleep_mode == "collapse")
+    check("collapse event emitted",
+          any(e.get("event_type") == "physio.fatigue.collapse"
+              for e in world.events))
+    # grace delay: debt recovers quickly but wake needs grace ticks to elapse
+    for t in range(302, 306):
+        world.tick = t
+        life.tick(world)
+    check("still asleep during grace delay",
+          life.sleeping, f"mode={life.sleep_mode} t={life._sleep_ticks}")
+    # keep ticking until the FIRST wake — then stop (a brain-issued REST
+    # afterwards starts a NEW voluntary session, which is correct behaviour)
+    t = 306
+    while life.sleeping and t < 340:
+        world.tick = t
+        life.tick(world)
+        t += 1
+    check("collapse-sleep wakes automatically", not life.sleeping)
+    wake = [e for e in world.events
+            if e.get("event_type") == "physio.wake:natural"]
+    check("wake event after collapse", len(wake) == 1, str(len(wake)))
+    excess = [e for e in world.events
+              if e.get("event_type") == "physio.sleep.excess"]
+    check("no excess spam from collapse sleep", len(excess) <= 1,
+          str(len(excess)))
+    world._close_logs()
+
+
 def main():
     test_schema()
     test_drift()
@@ -301,6 +431,8 @@ def main():
     test_death()
     test_lifecycle_integration()
     test_worker_wire()
+    test_engine_managed_sleep()
+    test_collapse_sleep()
     print(f"\n=== {len(PASS)} passed, {len(FAIL)} failed ===")
     if FAIL:
         print("FAILED:", FAIL)

@@ -573,9 +573,11 @@
     // chunks; works in both top-down and isometric projection). Only
     // agent-adjacent chunks are on the wire; lazy generation stays backend-side.
     terrainChunks.forEach((ch) => {
-      const step = 8;  // meters per grid cell (mirrors backend GRID_STEP)
-      const ox = ch.cx * 64, oy = ch.cy * 64;
       const grid = ch.grid;
+      const step = 64 / (grid.length - 1);  // m per cell — full 64 m coverage,
+      // mirrors the backend (SAMPLES samples span the whole chunk) so
+      // neighbouring chunks tile seamlessly with no emptiness strips
+      const ox = ch.cx * 64, oy = ch.cy * 64;
       const surfs = ch.surfaces;  // per-cell surface metadata (optional)
       for (let i = 0; i < grid.length - 1; i++) {
         for (let j = 0; j < grid[i].length - 1; j++) {

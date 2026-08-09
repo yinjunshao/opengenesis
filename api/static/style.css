@@ -7,6 +7,10 @@ body {
   font-size: 13px;
   background: #f4f4f6;
   color: #222;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;   /* the canvas owns the page — no body scroll */
 }
 
 header {
@@ -42,14 +46,16 @@ main {
   display: flex;
   gap: 12px;
   padding: 12px;
-  align-items: flex-start;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-height: 0;      /* allow the row to shrink under the header */
 }
 
 .canvas-wrap {
   position: relative;
   flex: 1 1 auto;
   overflow: hidden;   /* the camera pans the world — no container scroll */
-  max-height: 88vh;
+  min-height: 0;
   background: #dde3ea;
   border: 1px solid #bbb;
 }

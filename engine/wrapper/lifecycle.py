@@ -158,8 +158,17 @@ class AgentLifecycle:
         self.vitals = VitalHomeostat(config=vcfg, seed_str=agent_id)
         self.vitals_active = config.vital_enabled  # refined after brain_cfg set
         # always-on world: suspended agents (owner's session disconnected)
-        # stop LLM inference and new actions but keep perceiving + vitals
-        self.suspended = False
+        # stop LLM inference and new actions; entity stays in-world
+        self.suspended: bool = False
+        # ── engine-managed sleep state machine (NEVER delegated to the LLM:
+        #    waking is a hard engine rule, not an agent decision) ──
+        self.sleeping: bool = False
+        self.sleep_mode: str | None = None   # "voluntary" | "collapse" | None
+        self._sleep_ticks: int = 0           # ticks in the current sleep cycle
+        self._excess_event_emitted: bool = False  # physio.sleep.excess ≤1/session
+        # transient admin influence slot (api/admin.py inject_agent_influence):
+        # consumed and cleared after exactly ONE cognitive tick; never persists
+        self._admin_influence: dict | None = None
         self.perception = PerceptionEncoder(compression="medium")
         self.memory = TieredMemorySystem(agent_id, config=memory_config)
         self.drift_guard = AntiStateDriftConsolidator(
@@ -276,6 +285,26 @@ class AgentLifecycle:
             truncation_note=truncation_note,
             anti_loop_note=self._anti_loop_note,
         )
+        # ── 6.1 admin influence injection (TRANSIENT — consumed this tick) ──
+        # soft: appended as a high-priority in-world observation (agent may
+        # ignore it; LLM-driven). compel: prepended as a top-level admin-only
+        # directive for ONE tick — the agent's action output is biased, but
+        # the simulation's physics/resolution layers still apply unchanged.
+        infl = getattr(self, "_admin_influence", None)
+        if infl is not None:
+            text = str(infl.get("prompt_text", ""))
+            if infl.get("mode") == "compel" and text:
+                delta = (
+                    "[ADMIN COMPEL DIRECTIVE — SIMULATION DEBUG ONLY]\n"
+                    "You must prioritise the following instruction in your "
+                    "next action output:\n"
+                    f"{text}\n"
+                    "This is simulation admin control for debugging purposes."
+                    "\n\n" + delta)
+            elif text:
+                delta = (delta + "\n\n## Admin observation (in-world)\n"
+                          + text)
+            self._admin_influence = None   # consumed: never persists
         # spatial perception observation from the PREVIOUS tick + any craft
         # rejection feedback — injected into this tick's user prompt
         if self._last_observation:
@@ -284,7 +313,22 @@ class AgentLifecycle:
         self.chat_history.append({"role": "user", "content": delta})
 
         # ── 7. brain call (multi-turn) with bounded truncation retry ──
-        if getattr(self, "suspended", False):
+        if getattr(self, "sleeping", False):
+            # ENGINE-MANAGED SLEEP gate: while asleep the agent makes NO
+            # LLM calls and takes no independent actions — rest is applied
+            # by hard engine rules and waking is a hard rule too (rested →
+            # wake; absolute max-sleep clamp as failsafe). This eliminates
+            # both the permanent-coma state machine lock AND the infinite
+            # physio.sleep.excess log spam from rested agents.
+            sleep_outcome = self._tick_sleep(world, tick)
+            raw_output = ""
+            brain_diag = {"retries_exhausted": True, "error_kind": "sleeping",
+                          "model": "sleeping", "tokens_used": 0,
+                          "prompt_tokens": 0, "completion_tokens": 0,
+                          "latency_ms": 0}
+            self._llm_transcript = None
+            self._sleep_outcome = sleep_outcome
+        elif getattr(self, "suspended", False):
             # ALWAYS-ON WORLD suspension gate: the owner's session is gone.
             # No LLM inference and no new actions; the agent still perceives
             # (above) and its vitals/pathogens keep ticking below — it can
@@ -319,14 +363,17 @@ class AgentLifecycle:
 
         # ── 8. validate (or simulated-idle fallback when retries exhausted) ──
         if brain_diag.get("retries_exhausted"):
-            # bounded retries used up → fall back to a simulated idle action;
-            # no world change, no invalid-action penalty, tick advances normally
+            # bounded retries used up (or engine-managed sleep/suspension) →
+            # fall back to a simulated idle action; no world change, no
+            # invalid-action penalty, tick advances normally
             brain_response = AgentBrainResponse(
                 raw_text="", error="brain response truncated after retries",
                 error_kind=BrainErrorKind.RESPONSE_TRUNCATED)
-            action_outcome = ("dormant (owner offline — no new actions)"
-                              if getattr(self, "suspended", False)
-                              else "idle (truncated, retries exhausted)")
+            action_outcome = ("sleeping — engine-managed rest"
+                              if getattr(self, "sleeping", False)
+                              else ("dormant (owner offline — no new actions)"
+                                    if getattr(self, "suspended", False)
+                                    else "idle (truncated, retries exhausted)"))
             retries_exhausted = True
         else:
             retries_exhausted = False
@@ -864,6 +911,24 @@ class AgentLifecycle:
                 self._last_observation += f"\nYou feel it: {narr}."
             self._last_observation += "\n" + \
                 self.vitals.describe(self.traits.physiology)
+            # ── engine-managed involuntary sleep: extreme fatigue →
+            #    collapse-sleep (hard homeostat rule, not an LLM decision).
+            #    The sleep gate takes over from the NEXT tick (no LLM calls,
+            #    hard wake rules below). ──
+            if (not getattr(self, "sleeping", False)
+                    and float(getattr(self.traits.physiology,
+                                      "sleep_debt", 0.0))
+                    >= float(self.vitals.cfg.collapse_debt)):
+                self.sleeping = True
+                self.sleep_mode = "collapse"
+                self._sleep_ticks = 0
+                self._excess_event_emitted = False
+                emit_code_event(
+                    world, "physio.fatigue.collapse",
+                    "They simply fold to the ground mid-task and sleep "
+                    "where they fall.",
+                    prerequisite_tags=["tick:>=0"], source="vitals")
+                self._last_observation += "\nYou collapse from exhaustion."
             if out.died:
                 self._die(world, tick, out.died)
         except Exception:  # noqa: BLE001 — vitals must never crash the sim
@@ -1148,6 +1213,56 @@ class AgentLifecycle:
             return {"applied": False,
                     "outcome": f"invalid: drink failed: {e}"}
 
+    def _tick_sleep(self, world, tick) -> str:
+        """Engine-managed sleep tick (no LLM involvement).
+
+        Applies REST (sleep debt falls), enforces the once-per-session
+        physio.sleep.excess cap, and applies the HARD wake rules:
+          * rested (sleep_debt ≤ sleep_wake_debt) → wake (collapse mode has a
+            short grace delay for realism)
+          * absolute max-sleep failsafe (max_sleep_ticks) → forced wake
+        Returns a short outcome string for the tick's observation record.
+        """
+        self._sleep_ticks += 1
+        cfg = self.vitals.cfg
+        # engine-applied rest (stationary by definition while asleep)
+        try:
+            res = self.vitals.rest(self.traits.physiology, True,
+                                   self._context, world, tick)
+        except Exception:  # noqa: BLE001
+            res = {"status": "invalid", "events": [], "outcome": "rest failed"}
+        for et, narr in res.get("events", []):
+            if et == "physio.sleep.excess" and self._excess_event_emitted:
+                continue                      # max once per sleep session
+            emit_code_event(world, et, narr, prerequisite_tags=["tick:>=0"],
+                            source="vitals")
+            if et == "physio.sleep.excess":
+                self._excess_event_emitted = True
+        debt = float(getattr(self.traits.physiology, "sleep_debt", 0.0))
+        forced = False
+        wake = self._sleep_ticks >= int(cfg.max_sleep_ticks)
+        if wake:
+            forced = True
+        elif debt <= float(cfg.sleep_wake_debt):
+            if (self.sleep_mode == "collapse"
+                    and self._sleep_ticks < int(cfg.collapse_grace_ticks)):
+                wake = False                  # grace delay not yet elapsed
+            else:
+                wake = True
+        if wake:
+            self.sleeping = False
+            self.sleep_mode = None
+            self._sleep_ticks = 0
+            self._excess_event_emitted = False
+            emit_code_event(
+                world,
+                "physio.wake:forced" if forced else "physio.wake:natural",
+                ("wakes abruptly — forced by safety limits"
+                 if forced else "wakes up, refreshed by their sleep"),
+                prerequisite_tags=["tick:>=0"], source="vitals")
+            return "forced awake" if forced else "woke up refreshed"
+        return "sleeping — resting (engine-managed)"
+
     def _resolve_rest(self, ctx, params, world, tick) -> dict:
         """REST: valid only while stationary; reduces sleep debt (capped)."""
         try:
@@ -1160,10 +1275,22 @@ class AgentLifecycle:
             res = self.vitals.rest(self.traits.physiology, stationary,
                                    ctx, world, tick)
             for et, narr in res.get("events", []):
+                if et == "physio.sleep.excess" and self._excess_event_emitted:
+                    continue                  # max once per sleep session
                 emit_code_event(world, et, narr,
                                 prerequisite_tags=["tick:>=0"],
                                 source="vitals")
+                if et == "physio.sleep.excess":
+                    self._excess_event_emitted = True
             if res["status"] == "approved":
+                # engine-managed sleep entry: once the agent chooses to rest,
+                # sleep becomes a STATE — subsequent rest is applied by the
+                # sleep gate (no LLM) and waking is a hard engine rule
+                if not self.sleeping:
+                    self.sleeping = True
+                    self.sleep_mode = "voluntary"
+                    self._sleep_ticks = 0
+                    self._excess_event_emitted = False
                 return {"applied": True, "outcome": res["outcome"]}
             self._vital_feedback = f"Your attempt failed: {res['outcome']}"
             return {"applied": False, "outcome": res["outcome"]}

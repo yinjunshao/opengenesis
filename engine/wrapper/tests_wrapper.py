@@ -369,6 +369,12 @@ def test_chat_session_architecture():
               for m in life.chat_history if m["role"] == "user"))
     # simulate a parse failure (flakey fires when counter % 3 == 0)
     from wrapper.brain_socket import MockBrain
+    # engine-managed sleep: wake the agent first so the parse-correction
+    # sequence runs in a brain-active window (a resting agent legitimately
+    # skips the brain — sleep is an engine state, not a parse failure)
+    life.sleeping = False
+    life.sleep_mode = None
+    life._sleep_ticks = 0
     orig_brain = life.brain
     flakey = MockBrain(mode="flakey")
     flakey._counter = 2  # next think() → counter 3 → malformed output
