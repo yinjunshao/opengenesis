@@ -244,6 +244,8 @@
   const tickCounter = document.getElementById("tick-counter");
   const statusText = document.getElementById("status-text");
   const eventLog = document.getElementById("event-log");
+  const eventOverlay = document.getElementById("event-overlay");
+  const eventMarkers = new Map(); // div -> {wx, wy, age, global}
   const highlightFeed = document.getElementById("highlight-feed");
   const tooltip = document.getElementById("tooltip");
 
@@ -503,6 +505,7 @@
       text = `[t${ev.tick}] ${ev.event_type}: ${narrative}`;
     }
     logEvent(text);
+    spawnEventMarker(ev);
   }
 
   function logEvent(text) {
@@ -510,6 +513,52 @@
     li.textContent = text;
     eventLog.prepend(li);
     while (eventLog.children.length > 200) eventLog.lastChild.remove();
+  }
+
+  // viewport-local floating event markers: events with a spatial position
+  // (or tagged global) spawn a small fading pop-up over the map at their
+  // world coordinate. Off-viewport markers are hidden each frame; global
+  // weather/disaster events hover near the top-centre of the view.
+  function spawnEventMarker(ev) {
+    const p = ev.payload || {};
+    const isGlobal = p.is_global === true;
+    const hasPos = typeof p.pos_x === "number";
+    if (!isGlobal && !hasPos) return;   // pure backend/debug events: log only
+    const div = document.createElement("div");
+    div.className = "event-marker" + (isGlobal ? " global" : "");
+    div.textContent = String(p.narrative || ev.event_type || "event").slice(0, 70);
+    eventOverlay.appendChild(div);
+    eventMarkers.set(div, {
+      wx: hasPos ? p.pos_x : null,
+      wy: hasPos ? p.pos_y : null,
+      age: 0,
+      global: isGlobal,
+    });
+    while (eventMarkers.size > 40) {   // hard cap: oldest markers drop first
+      const oldest = eventMarkers.keys().next().value;
+      oldest.remove();
+      eventMarkers.delete(oldest);
+    }
+  }
+
+  function tickEventMarkers() {
+    eventMarkers.forEach((m, div) => {
+      m.age += 1;
+      if (m.age >= 30) { div.remove(); eventMarkers.delete(div); return; }
+      let px, py;
+      if (m.global) {
+        const c = proj(camX, camY, 0);
+        px = c.px; py = Math.max(28, c.py - 130);
+      } else {
+        if (!inViewport(m.wx, m.wy)) { div.style.display = "none"; return; }
+        div.style.display = "";
+        const c = proj(m.wx, m.wy, 0);
+        px = c.px; py = c.py;
+      }
+      div.style.left = `${px}px`;
+      div.style.top = `${py}px`;
+      div.style.opacity = Math.max(0, 1 - m.age / 30);
+    });
   }
 
   function esc(s) {
@@ -1105,12 +1154,18 @@
                `equipped: ${esc(equip)}` +
                (hit.a.intent ? `<br><span style="font-size:10px">intent: ${esc(hit.a.intent)}</span>` : "") +
                (hit.a.alive ? "" : "<br>☠ DEAD");
-        // owner-only: private inventory button (backend 403s non-owners)
+        // owner-only: private inventory button (backend 403s non-owners).
+        // tooltip becomes interactive so the cursor can reach the link
+        // without the tooltip vanishing mid-flight.
         if (localStorage.getItem("og_session_token") && hit.a.alive) {
           html += `<br><a href="#" id="tip-owner-inv" style="color:#7ecba1;font-size:11px">view my private inventory</a>`;
         }
       }
       tooltip.innerHTML = html;
+      // interactive ONLY when it contains a clickable link — otherwise
+      // pointer-events:none so canvas drag/zoom still work beneath
+      tooltip.classList.toggle("interactive",
+                               !!tooltip.querySelector("#tip-owner-inv"));
       tooltip.classList.remove("hidden");
       const [tx, ty] = clampTip(ev.clientX - rect.left + 12,
                                 ev.clientY - rect.top + 12, rect);
@@ -1138,8 +1193,10 @@
   });
 
   // click on a research marker → full-summary modal; owner button → private
-  // inventory modal (server-side auth enforced; spectators get 403)
-  canvas.addEventListener("click", async (ev) => {
+  // inventory modal (server-side auth enforced; spectators get 403).
+  // Delegated on document: the owner link lives in the tooltip DOM (a
+  // sibling of the canvas), so a canvas-only listener never saw its clicks.
+  document.addEventListener("click", async (ev) => {
     if (tooltipResearchId) {
       const r = researchRecords.get(tooltipResearchId);
       if (r) {
@@ -1152,7 +1209,7 @@
       }
       return;
     }
-    if (ev.target && ev.target.id === "tip-owner-inv" && tooltipAgentId) {
+    if (ev.target && ev.target.id === "tip-owner-inv") {
       ev.preventDefault();
       try {
         const res = await fetch(`/api/agent/${encodeURIComponent(tooltipAgentId)}/inventory`, {
@@ -1183,6 +1240,9 @@
   if (emClose) emClose.addEventListener("click", () => {
     document.getElementById("entity-modal").classList.add("hidden");
   });
+  // interactive tooltips (owner link) stay open until the cursor leaves
+  // the tooltip, a click lands elsewhere, or the user moves off the agent
+  tooltip.addEventListener("mouseleave", () => tooltip.classList.add("hidden"));
 
   // surface material under world coords (from received chunk metadata)
   function surfaceAtWorld(wx, wy) {
@@ -1236,6 +1296,7 @@
   // ------------------------------------------------------------------ loop
   function loop() {
     cameraTick();   // follow easing + viewport bounds each frame
+    tickEventMarkers();
     draw();
     requestAnimationFrame(loop);
   }

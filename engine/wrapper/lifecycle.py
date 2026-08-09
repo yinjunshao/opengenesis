@@ -1314,20 +1314,29 @@ class AgentLifecycle:
             counts[key] = counts.get(key, 0) + 1
         for (kind, target), n in counts.items():
             label = f"{kind}" + (f" on {target}" if target else "")
+            # the CONCRETE last failure reason (the LLM cannot debug a loop
+            # it cannot see — 'repeated attempts failed' alone is useless)
+            last_reason = "unknown"
+            for h in reversed(self.intent_history):
+                if (h["action_kind"], h["target_uid"]) == (kind, target):
+                    last_reason = h.get("failure_reason") or last_reason
+                    break
             if n >= 5:
                 notes.append(
                     f"[NOTICE] Your repeated attempts to {label} have failed "
-                    f"multiple times ({n}). This intent is on a short "
-                    f"cooldown — you cannot repeat it for the next few ticks. "
-                    f"Consider changing location, choosing a different "
-                    f"target, or switching to another action entirely.")
+                    f"multiple times ({n}). Last failure reason: {last_reason}. "
+                    f"This intent is on a short cooldown — you cannot repeat "
+                    f"it for the next few ticks. Consider changing location, "
+                    f"choosing a different target, or switching to another "
+                    f"action entirely.")
                 self._intent_cooldowns[(kind, target)] = 3
             elif n >= 3:
                 notes.append(
                     f"[NOTICE] Your repeated attempts to {label} have failed "
-                    f"multiple times ({n}). You should consider changing "
-                    f"location, choosing a different target, or switching to "
-                    f"another action entirely.")
+                    f"multiple times ({n}). Last failure reason: {last_reason}. "
+                    f"You should consider changing location, choosing a "
+                    f"different target, or switching to another action "
+                    f"entirely.")
         ph = self.traits.physiology
         crit = []
         if float(getattr(ph, "body_temp_index", 50.0) or 50.0) <= 15.0:

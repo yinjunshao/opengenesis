@@ -82,6 +82,7 @@
   <main>
     <div class="canvas-wrap" id="canvas-wrap">
       <canvas id="world-canvas"></canvas>
+      <div id="event-overlay" class="event-overlay"></div>
       <div id="tooltip" class="tooltip hidden"></div>
       <div id="entity-modal" class="entity-modal hidden">
         <div class="entity-modal-card">
@@ -94,10 +95,10 @@
       </div>
     </div>
     <aside class="panels">
-      <section class="panel">
-        <h2>Event log</h2>
+      <details class="panel" id="debug-log-panel">
+        <summary>Event log (debug — raw global stream)</summary>
         <ul id="event-log" class="log"></ul>
-      </section>
+      </details>
       <section class="panel">
         <h2>Notable highlights</h2>
         <ul id="highlight-feed" class="log highlights"></ul>

@@ -68,6 +68,9 @@ notes = life._goal_sanity_notes(t)
 check("3 identical failures → [NOTICE] injected",
       any("[NOTICE]" in n and "harvest on wood_1" in n for n in notes),
       str(notes))
+check("notice carries the CONCRETE last failure reason",
+      any("Last failure reason: no wood there" in n for n in notes),
+      str(notes))
 check("3 failures does NOT yet trigger cooldown",
       ("harvest", "wood_1") not in life._intent_cooldowns)
 life.intent_history.append(

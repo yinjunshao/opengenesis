@@ -1160,24 +1160,61 @@ class SimulationWorker:
             self._last_projectiles = live
         return agents, objects, structures, projectiles
 
+    def _event_spatial(self, ev: dict, world, pool):
+        """Spatial enrichment for the viewport-local event overlay.
+
+        Returns (pos_x, pos_y, pos_z, is_global). Position comes from the
+        event's own data (position/pos dicts) or from the owning agent's
+        runtime position; weather/disaster/fauna-world events and
+        highlights are tagged GLOBAL (shown regardless of the viewport).
+        """
+        data = ev.get("data") or {}
+        if not isinstance(data, dict):
+            data = {}
+        x = y = z = None
+        pos = data.get("position") or data.get("pos")
+        if isinstance(pos, dict):
+            x = pos.get("x"); y = pos.get("y"); z = pos.get("z")
+        if x is None and data.get("agent_id"):
+            aid = data["agent_id"]
+            for ag in pool:
+                if getattr(ag, "agent_id", None) == aid:
+                    p = ag.runtime.position
+                    x, y, z = p.get("x"), p.get("y"), p.get("z")
+                    break
+        etype = str(ev.get("event_type", ""))
+        is_global = (etype.startswith(("climate.", "disaster.", "fauna."))
+                     or etype in ("highlight", "admin.audit")
+                     or data.get("is_global") is True)
+        return (x, y, z, bool(is_global))
+
     def _collect_events(self, world, orch) -> list[dict]:
         events = []
         # 1. engine events (new since last broadcast)
         evs = world.events
         for ev in evs[self._last_event_idx:]:
+            x, y, z, g = self._event_spatial(ev, world, self._pool)
+            payload = {"narrative": ev.get("narrative", ""),
+                       "factor_id": ev.get("factor_id", ""),
+                       "is_global": g}
+            if x is not None:
+                payload["pos_x"] = x
+                payload["pos_y"] = y
+                payload["pos_z"] = z
             events.append(EventMessage(
                 tick=ev.get("tick", world.tick),
                 event_type=ev.get("event_type", "event"),
-                payload={"narrative": ev.get("narrative", ""),
-                         "factor_id": ev.get("factor_id", "")},
+                payload=payload,
             ).model_dump())
         self._last_event_idx = len(evs)
         # 2/4. orchestrator notable highlights (from this tick's result)
         if self._last_orch_result is not None:
             for hl in self._last_orch_result.notable_highlights:
+                hl_dump = hl.model_dump()
+                hl_dump["is_global"] = True
                 events.append(EventMessage(
                     tick=hl.tick_context, event_type="highlight",
-                    payload=hl.model_dump()).model_dump())
+                    payload=hl_dump).model_dump())
         # 3. craft verdicts via the orchestrator audit tail (debug feed)
         audit_path = os.path.join(world.output_dir, "orchestrator_audit.jsonl")
         if os.path.exists(audit_path):

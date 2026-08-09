@@ -74,6 +74,27 @@ main {
 }
 .follow-badge a { color: #ffe9a8; margin-left: 6px; }
 
+.event-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 8;
+}
+.event-marker {
+  position: absolute;
+  font-size: 10px;
+  line-height: 1.25;
+  background: rgba(20, 24, 34, 0.82);
+  border: 1px solid rgba(120, 140, 160, 0.45);
+  color: #cfd8e0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+  transform: translate(-50%, -100%);
+}
+.event-marker.global { border-color: rgba(255, 200, 120, 0.55); color: #f2e3c2; }
+
 .tooltip {
   position: absolute;
   pointer-events: none;
@@ -86,6 +107,7 @@ main {
   max-width: 320px;
   z-index: 10;
 }
+.tooltip.interactive { pointer-events: auto; }   /* clickable owner links */
 
 .entity-modal {
   position: absolute;
